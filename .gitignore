@@ -1,0 +1,43 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Python engine
+engine/.venv
+engine/build
+engine/dist
+__pycache__
+*.pyc
+
+# Local tooling artifacts
+.playwright-cli
+snap*.yaml
+*.local
+
+# Local build outputs / release bundles (publish binaries via GitHub Releases)
+release/
+tmp*/
+
+# Workspace-local assistant data
+.workbuddy-ai/
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

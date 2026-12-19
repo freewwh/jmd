@@ -1,0 +1,66 @@
+mod commands;
+mod engine;
+mod models;
+mod state;
+
+use std::sync::Arc;
+
+use tauri::Manager;
+
+use crate::state::AppState;
+
+/// In portable mode keep the WebView2 runtime data next to the executable so
+/// the whole folder can be moved/deleted and never collides with an installed copy.
+fn configure_portable_webview() {
+    let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::PathBuf::from))
+    else {
+        return;
+    };
+    if !dir.join("portable.flag").exists() {
+        return;
+    }
+    let webview_dir = dir.join("webview");
+    let _ = std::fs::create_dir_all(&webview_dir);
+    // SAFETY: called at the very start of `run`, before Tauri spawns any thread.
+    unsafe {
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview_dir);
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    configure_portable_webview();
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let state = AppState::new(app.handle().clone());
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::app_bootstrap,
+            commands::preview_album,
+            commands::update_settings,
+            commands::create_task,
+            commands::cancel_task,
+            commands::retry_task,
+            commands::remove_task,
+            commands::open_folder,
+            commands::list_tasks,
+            commands::get_logs,
+            commands::clear_logs,
+            commands::restart_engine,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            let state = app_handle.state::<Arc<AppState>>();
+            tauri::async_runtime::block_on(state.engine.shutdown());
+        }
+    });
+}
