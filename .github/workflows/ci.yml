@@ -78,5 +78,11 @@ jobs:
       - name: Build frontend (required by Tauri embed)
         run: npm run build
 
+      # tauri-build validates that every `bundle.resources` path exists, so give it
+      # the resource directory without paying for a full PyInstaller build here.
+      - name: Stub engine resource directory
+        shell: bash
+        run: mkdir -p engine/dist/jm-engine
+
       - name: Cargo check
         run: cargo check --locked --manifest-path src-tauri/Cargo.toml
