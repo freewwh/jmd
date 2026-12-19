@@ -47,6 +47,8 @@
 ## 目录结构
 
 ```
+├─ .github/workflows/      GitHub Actions：CI（ci.yml）与发布（release.yml）
+├─ scripts/                版本同步 / 一键发布 / 便携包组装脚本
 ├─ src/                    React 前端（组件、lib、样式 Token）
 ├─ src-tauri/              Tauri 应用（Rust）
 │  ├─ src/                 commands / state / engine / models
@@ -60,7 +62,6 @@
 │  ├─ jm_engine.spec       PyInstaller 配置（onedir）
 │  ├─ requirements.txt     运行时依赖（jmcomic==2.7.16, img2pdf==0.6.3）
 │  └─ requirements-build.txt
-├─ design-system/          设计系统事实来源（MASTER.md）
 └─ public/                 前端静态资源（favicon）
 ```
 
@@ -116,7 +117,14 @@ cd src-tauri && cargo check       # Rust 编译检查
    # 或一步完成：npm run bundle
    ```
 
-   安装包输出在 `src-tauri/target/release/bundle/nsis/`。发布模式下 Rust 会从 Tauri 资源目录 `engine/jm-engine.exe` 启动引擎（`tauri.conf.json` 中 `bundle.resources` 已将 `../engine/dist/jm-engine/` 映射为 `engine/`）。本地构建的安装包与便携包放在 `release/`（已加入 `.gitignore`，建议作为 GitHub Releases 附件发布，而不是提交进仓库）。
+   安装包输出在 `src-tauri/target/release/bundle/nsis/`。发布模式下 Rust 会从 Tauri 资源目录 `engine/jm-engine.exe` 启动引擎（`tauri.conf.json` 中 `bundle.resources` 已将 `../engine/dist/jm-engine/` 映射为 `engine/`）。本地构建的安装包与便携包放在 `release/`（已加入 `.gitignore`，通过 GitHub Releases 附件发布，不提交进仓库）。
+
+4. 组装便携版压缩包（需要已生成 exe 与引擎）：
+
+   ```bash
+   npm run package:portable
+   # 输出：release/JMComic Desk_<version>_x64-portable.zip
+   ```
 
 ## 便携版（免安装，直接运行 exe）
 
@@ -139,6 +147,43 @@ JMComic Desk_0.1.0_x64-portable/
 - **便携模式**：exe 同目录存在 `portable.flag` 时，设置、任务、缓存、默认下载目录全部位于程序目录内，不写入 AppData /「下载」目录；删除 `portable.flag` 即恢复为系统用户目录存储。
 - **WebView2 依赖**：便携版不附带 WebView2 安装器，需要系统已安装 WebView2 Runtime（Windows 11 及新版 Windows 10 通常已自带；若窗口空白请先安装微软官方 WebView2 Runtime）。
 - 也可以直接取 `src-tauri/target/release/jmcomic-desk.exe` 与 `engine/` 目录自行组装便携版（是否带 `portable.flag` 决定数据存放位置）。
+
+## 持续集成与发布（GitHub Actions）
+
+仓库内置两条工作流，无需配置任何 Secret，使用 GitHub 自动提供的 `GITHUB_TOKEN`：
+
+| 工作流 | 触发条件 | 做什么 |
+| --- | --- | --- |
+| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | push 到 `main`、Pull Request、手动 | 前端：版本同步校验 → `npm run typecheck` → `npm run build`；引擎：Python 3.13 跑 `unittest`；Rust：`cargo check --locked` |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) | 推送 `v*.*.*` 标签（手动触发只出构建产物，不发版） | 校验标签与 `package.json` 版本一致 → 打包并自检引擎 → `tauri build` 生成 NSIS 安装包 → 组装便携 zip → 上传构建产物 → 创建 GitHub Release 并附上安装包、便携包，自动生成 Release Notes |
+
+### 发布新版本
+
+版本号以 `package.json` 为唯一来源，通过脚本同步到其余清单，不要手改多处：
+
+| 文件 | 用途 |
+| --- | --- |
+| `package.json` | 版本号唯一来源 |
+| `src-tauri/tauri.conf.json` | Tauri 应用版本、安装包文件名 |
+| `src-tauri/Cargo.toml` / `Cargo.lock` | Rust crate 版本 |
+| `engine/pyproject.toml` | Python 引擎包版本 |
+| `engine/jm_engine/backend.py` | 引擎健康检查上报的 `ENGINE_VERSION` |
+
+在 `main` 分支、工作区干净的前提下，一条命令完成发版：
+
+```bash
+npm run release:patch   # 0.1.0 -> 0.1.1（问题修复）
+npm run release:minor   # 0.1.0 -> 0.2.0（向后兼容的新功能）
+npm run release:major   # 0.1.0 -> 1.0.0（不兼容变更）
+# 或指定版本号：node scripts/release.mjs 0.2.0
+```
+
+脚本会依次：`npm version` 更新 `package.json` / `package-lock.json` → 同步其余清单 → 提交 `chore(release): vX.Y.Z` → 创建附注标签 `vX.Y.Z` → 推送提交与标签。标签推送后 `Release` 工作流自动构建并发布，发布页即出现安装包与便携包。
+
+- `node scripts/release.mjs patch --dry-run`：只预览目标版本，不写文件。
+- `node scripts/release.mjs patch --no-push`：只在本地提交并打标签，稍后手动 `git push origin main --follow-tags`。
+- `npm run version:sync` / `npm run version:check`：手动同步或校验各清单版本是否一致（CI 中也会校验）。
+- 若 Release 步骤报权限错误，到仓库 Settings → Actions → General → Workflow permissions 勾选 **Read and write permissions**。
 
 ## 数据与配置位置
 

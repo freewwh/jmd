@@ -31,9 +31,11 @@ tmp*/
 # Workspace-local assistant data
 .workbuddy-ai/
 
+# Internal design notes (kept local, not part of the public repo)
+design-system/
+
 # Editor directories and files
-.vscode/*
-!.vscode/extensions.json
+.vscode/
 .idea
 .DS_Store
 *.suo
