@@ -21,6 +21,7 @@ from .config import (
     normalize_client_config,
     normalize_download_options,
 )
+from .library_reader import extract_archive_pages
 from .protocol import EmitFn, EngineError, friendly_error, parse_album_input
 
 logger = logging.getLogger("jm_engine.backend")
@@ -40,6 +41,67 @@ def _image_mime(data: bytes) -> str:
     return "image/jpeg"
 
 
+def read_cached_cover(cache_dir: str, album_id: str) -> str | None:
+    """Return the cached cover as a data URL, or ``None`` when not cached."""
+    cover_path = os.path.join(cache_dir, f"cover_{album_id}.bin")
+    try:
+        if not os.path.isfile(cover_path):
+            return None
+        with open(cover_path, "rb") as file:
+            data = file.read(2_500_000)
+        if not data:
+            return None
+        return f"data:{_image_mime(data)};base64,{base64.b64encode(data).decode('ascii')}"
+    except OSError:
+        return None
+
+
+def _string_list(value: Any) -> list[str]:
+    if not value:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return [str(item) for item in value if str(item).strip()]
+
+
+def serialize_search_page(
+    result: Any, *, query: str, page: int, cache_dir: str
+) -> dict[str, Any]:
+    """Serialize a ``JmSearchPage`` for the download desk search panel."""
+    items: list[dict[str, Any]] = []
+    for album_id, info in getattr(result, "content", []) or []:
+        if not isinstance(info, dict):
+            info = getattr(info, "src_dict", {}) or {}
+        category = info.get("category")
+        category_title = None
+        if isinstance(category, dict):
+            category_title = str(category.get("title") or "").strip() or None
+        elif category:
+            category_title = str(category).strip() or None
+        album_id = str(album_id)
+        items.append(
+            {
+                "id": album_id,
+                "title": str(info.get("name") or "").strip() or f"JM{album_id}",
+                "author": str(info.get("author") or "").strip() or None,
+                "tags": _string_list(info.get("tags"))[:8],
+                "category": category_title,
+                "coverDataUrl": read_cached_cover(cache_dir, album_id),
+            }
+        )
+    total = int(getattr(result, "total", 0) or 0)
+    page_size = int(getattr(result, "page_size", 0) or 0)
+    page_count = int(getattr(result, "page_count", 0) or 0)
+    return {
+        "query": query,
+        "page": page,
+        "total": total,
+        "pageSize": page_size,
+        "pageCount": page_count,
+        "items": items,
+    }
+
+
 def serialize_album(album: Any, cover_data_url: str | None) -> dict[str, Any]:
     chapters = []
     for episode in getattr(album, "episode_list", []) or []:
@@ -50,13 +112,6 @@ def serialize_album(album: Any, cover_data_url: str | None) -> dict[str, Any]:
         except (IndexError, TypeError, ValueError):
             continue
         chapters.append({"id": photo_id, "index": index, "title": title})
-
-    def _string_list(value: Any) -> list[str]:
-        if not value:
-            return []
-        if isinstance(value, str):
-            return [value]
-        return [str(item) for item in value if str(item).strip()]
 
     return {
         "id": str(album.id),
@@ -111,6 +166,7 @@ class ProgressAsyncDownloader(JmAsyncDownloader):
         total_images: int,
         total_photos: int,
         has_export: bool,
+        export_message: str = "正在导出 PDF / ZIP…",
         **kwargs,
     ):
         super().__init__(option, **kwargs)
@@ -120,9 +176,11 @@ class ProgressAsyncDownloader(JmAsyncDownloader):
         self._total_images = max(0, int(total_images))
         self._total_photos = max(0, int(total_photos))
         self._has_export = has_export
+        self._export_message = export_message
         self._images_done = 0
         self._photos_done = 0
         self._failed_images = 0
+        self._skipped_images = 0
         self._current_chapter: str | None = None
         self._current_image: str | None = None
         self._started = time.monotonic()
@@ -170,6 +228,7 @@ class ProgressAsyncDownloader(JmAsyncDownloader):
             "currentChapter": self._current_chapter,
             "currentImage": self._current_image,
             "failedImages": self._failed_images,
+            "skippedImages": self._skipped_images,
             "message": message,
         }
 
@@ -205,6 +264,11 @@ class ProgressAsyncDownloader(JmAsyncDownloader):
     async def before_image(self, image, img_save_path):
         await super().before_image(image, img_save_path)
         self._current_image = getattr(image, "filename", None)
+        # jmcomic marks images that already exist on disk and hit the download
+        # cache; they are skipped without any network request (after_image is
+        # still called). Track them so the UI can report re-downloads.
+        if getattr(image, "exists", False) and getattr(image, "cache", False):
+            self._skipped_images += 1
 
     async def after_image(self, image, img_save_path):
         await super().after_image(image, img_save_path)
@@ -224,7 +288,7 @@ class ProgressAsyncDownloader(JmAsyncDownloader):
 
     async def after_album(self, album):
         if self._has_export:
-            await self._emit_progress("exporting", "正在导出 PDF / ZIP…", force=True)
+            await self._emit_progress("exporting", self._export_message, force=True)
         await super().after_album(album)
 
 
@@ -241,9 +305,51 @@ class RealBackend:
             "protocol": 1,
             "jmcomicVersion": getattr(jmcomic, "__version__", "unknown"),
             "pythonVersion": platform.python_version(),
-            "capabilities": ["preview", "download", "cancel", "pdf", "zip"],
+            "capabilities": ["preview", "search", "download", "cancel", "pdf", "epub", "zip", "library"],
             "mock": False,
         }
+
+    async def search_album(self, params: dict[str, Any]) -> dict[str, Any]:
+        query = str(params.get("query") or "").strip()
+        if not query:
+            raise EngineError("INVALID_INPUT", "请输入要搜索的标题关键词。")
+        try:
+            page = max(1, int(params.get("page") or 1))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            main_tag = int(params.get("mainTag") or 0)
+        except (TypeError, ValueError):
+            main_tag = 0
+        client_cfg = normalize_client_config(params)
+        cache_dir = str(params.get("cacheDir") or params.get("cache_dir") or tempfile.gettempdir())
+        os.makedirs(cache_dir, exist_ok=True)
+        option = build_option(client_cfg)
+
+        async with option.new_jm_async_client() as client:
+            searchers = {
+                0: client.search_site,
+                1: client.search_work,
+                2: client.search_author,
+                3: client.search_tag,
+            }
+            searcher = searchers.get(main_tag)
+            if searcher is None:
+                raise EngineError("INVALID_OPTIONS", "未知的搜索类型。")
+            result = await searcher(query, page=page)
+        return serialize_search_page(result, query=query, page=page, cache_dir=cache_dir)
+
+    async def library_archive_pages(self, params: dict[str, Any]) -> dict[str, Any]:
+        archive_path = str(params.get("archivePath") or params.get("archive_path") or "").strip()
+        if not archive_path:
+            raise EngineError("INVALID_REQUEST", "缺少压缩包路径。")
+        cache_dir = str(params.get("cacheDir") or params.get("cache_dir") or tempfile.gettempdir())
+        try:
+            return extract_archive_pages(archive_path, cache_dir)
+        except FileNotFoundError:
+            raise EngineError("FILE_NOT_FOUND", "压缩包不存在，可能已被移动或删除。")
+        except (ValueError, OSError) as exc:
+            raise EngineError("ARCHIVE_ERROR", "无法读取该压缩包，文件可能已损坏。", str(exc))
 
     async def preview_album(self, params: dict[str, Any]) -> dict[str, Any]:
         album_id = parse_album_input(str(params.get("input") or ""))
@@ -411,6 +517,18 @@ class RealBackend:
 
             remove_stale_stub_dirs(option, album)
             features = build_export_features(options)
+            export_targets = [
+                name
+                for enabled, name in (
+                    (options["export_pdf"], "PDF"),
+                    (options["export_epub"], "EPUB"),
+                    (options["export_zip"], "ZIP"),
+                )
+                if enabled
+            ]
+            export_message = f"正在导出 {' / '.join(export_targets)}…"
+            if options["export_pdf"] and options["pdf_layout"] == "seamless":
+                export_message = f"正在拼接无缝长页并导出 {' / '.join(export_targets)}…"
             downloader = partial(
                 ProgressAsyncDownloader,
                 task_id=task_id,
@@ -419,6 +537,7 @@ class RealBackend:
                 total_images=total_images,
                 total_photos=len(selected_ids),
                 has_export=bool(features),
+                export_message=export_message,
             )
             result = await jmcomic.download_album_async(
                 album_id,
@@ -432,27 +551,36 @@ class RealBackend:
 
             failed_images = len(getattr(result.downloader, "download_failed_image", []) or [])
             failed_photos = len(getattr(result.downloader, "download_failed_photo", []) or [])
+            skipped_images = int(getattr(result.downloader, "_skipped_images", 0) or 0)
             manifest = result.manifest
             image_files = list(getattr(manifest, "image_filepath_list", []) or [])
             export_dict = getattr(manifest, "export_filepath_dict", {}) or {}
-            export_files = [str(path) for paths in export_dict.values() for path in paths]
-            output_dir = getattr(result.detail, "save_path", None) or options["download_dir"]
+            export_files = [
+                os.path.normpath(str(path))
+                for paths in export_dict.values()
+                for path in paths
+            ]
+            output_dir = os.path.normpath(
+                str(getattr(result.detail, "save_path", None) or options["download_dir"])
+            )
             status = "completed_with_errors" if (failed_images or failed_photos) else "completed"
+            skipped_note = f"；{skipped_images} 张已存在，已跳过" if skipped_images else ""
             message = (
-                "下载完成"
+                f"下载完成{skipped_note}"
                 if status == "completed"
-                else f"下载完成，但有 {failed_images} 张图片、{failed_photos} 个章节失败"
+                else f"下载完成，但有 {failed_images} 张图片、{failed_photos} 个章节失败{skipped_note}"
             )
             await self._emit(
                 "task.completed",
                 {
                     "taskId": task_id,
                     "status": status,
-                    "outputDir": str(output_dir),
+                    "outputDir": output_dir,
                     "exportFiles": export_files,
                     "imagesDownloaded": len(image_files),
                     "failedImages": failed_images,
                     "failedPhotos": failed_photos,
+                    "skippedImages": skipped_images,
                     "durationSec": round(time.monotonic() - started, 2),
                     "message": message,
                 },

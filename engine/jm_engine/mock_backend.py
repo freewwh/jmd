@@ -26,6 +26,14 @@ MOCK_DESCRIPTION = (
     "在群星之间送信的邮差，沿着旧航线拜访六座漂浮城市。"
     "每一封信都指向一段被遗忘的往事，也把他带向更远的归途。"
 )
+MOCK_SEARCH_CATALOG = [
+    ("350234", "星海邮差", "林川", ["科幻", "公路", "治愈"], "短篇"),
+    ("350235", "星海邮差 · 番外集", "林川", ["科幻", "日常"], "短篇"),
+    ("422866", "夏日頌歌", "白川遥", ["青春", "音乐"], "连载"),
+    ("310311", "潮汐车站", "森下明", ["奇幻", "悬疑"], "连载"),
+    ("360188", "玻璃海来信", "叶澄", ["治愈", "奇幻"], "短篇"),
+    ("371920", "无声邮局", "林川", ["悬疑", "都市"], "连载"),
+]
 
 
 def _mock_cover(title: str, album_id: str) -> str:
@@ -42,6 +50,45 @@ def _mock_cover(title: str, album_id: str) -> str:
 <text x="58" y="584" font-family="'Segoe UI', sans-serif" font-size="18" letter-spacing="2" fill="#EFE6D6">JM{album_id} / SIX CHAPTERS</text>
 </svg>"""
     return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+
+
+def _write_minimal_epub(path: str, title: str = "JMComic Desk 演示") -> None:
+    container = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+        '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+        'media-type="application/oebps-package+xml"/></rootfiles></container>'
+    )
+    opf = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">'
+        '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        '<dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000000</dc:identifier>'
+        f"<dc:title>{title}</dc:title><dc:language>zh-CN</dc:language>"
+        '<meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>'
+        '<meta property="rendition:layout">pre-paginated</meta></metadata>'
+        '<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+        '<item id="page1" href="page1.xhtml" media-type="application/xhtml+xml"/></manifest>'
+        '<spine><itemref idref="page1"/></spine></package>'
+    )
+    nav = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+        '<head><meta charset="utf-8"/><title>目录</title></head><body><nav epub:type="toc" id="toc">'
+        '<ol><li><a href="page1.xhtml">演示章节</a></li></ol></nav></body></html>'
+    )
+    page = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head><meta charset="utf-8"/>'
+        '<title>演示页面</title><meta name="viewport" content="width=1200, height=1700"/></head>'
+        "<body><p>JMComic Desk 演示模式导出文件</p></body></html>"
+    )
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        archive.writestr("META-INF/container.xml", container, compress_type=zipfile.ZIP_DEFLATED)
+        archive.writestr("OEBPS/content.opf", opf, compress_type=zipfile.ZIP_DEFLATED)
+        archive.writestr("OEBPS/nav.xhtml", nav, compress_type=zipfile.ZIP_DEFLATED)
+        archive.writestr("OEBPS/page1.xhtml", page, compress_type=zipfile.ZIP_DEFLATED)
 
 
 def _write_minimal_pdf(path: str) -> None:
@@ -82,9 +129,56 @@ class MockBackend:
             "protocol": 1,
             "jmcomicVersion": "mock",
             "pythonVersion": "mock",
-            "capabilities": ["preview", "download", "cancel", "pdf", "zip"],
+            "capabilities": ["preview", "search", "download", "cancel", "pdf", "epub", "zip", "library"],
             "mock": True,
         }
+
+    async def search_album(self, params: dict[str, Any]) -> dict[str, Any]:
+        query = str(params.get("query") or "").strip()
+        if not query:
+            raise EngineError("INVALID_INPUT", "请输入要搜索的标题关键词。")
+        try:
+            page = max(1, int(params.get("page") or 1))
+        except (TypeError, ValueError):
+            page = 1
+        main_tag = int(params.get("mainTag") or 0)
+        await asyncio.sleep(0.4)
+        needle = query.casefold()
+        matches = []
+        for album_id, title, author, tags, category in MOCK_SEARCH_CATALOG:
+            haystack = " ".join([title, author, *tags]).casefold()
+            if main_tag == 1 and needle not in title.casefold():
+                continue
+            if main_tag == 2 and needle not in author.casefold():
+                continue
+            if main_tag == 3 and not any(needle in tag.casefold() for tag in tags):
+                continue
+            if main_tag == 0 and needle not in haystack:
+                continue
+            matches.append(
+                {
+                    "id": album_id,
+                    "title": title,
+                    "author": author,
+                    "tags": list(tags),
+                    "category": category,
+                    "coverDataUrl": _mock_cover(title, album_id),
+                }
+            )
+        page_size = 4
+        total = len(matches)
+        start = (page - 1) * page_size
+        return {
+            "query": query,
+            "page": page,
+            "total": total,
+            "pageSize": page_size,
+            "pageCount": (total + page_size - 1) // page_size,
+            "items": matches[start : start + page_size],
+        }
+
+    async def library_archive_pages(self, params: dict[str, Any]) -> dict[str, Any]:
+        raise EngineError("UNSUPPORTED", "演示模式不支持读取压缩包，请直接使用书架中的演示章节。")
 
     async def preview_album(self, params: dict[str, Any]) -> dict[str, Any]:
         raw = str(params.get("input") or "")
@@ -235,7 +329,7 @@ class MockBackend:
                 photos_done += 1
 
             export_files: list[str] = []
-            if options["export_pdf"] or options["export_zip"]:
+            if options["export_pdf"] or options["export_epub"] or options["export_zip"]:
                 await self._progress(
                     task_id,
                     status="exporting",
@@ -248,7 +342,7 @@ class MockBackend:
                     etaSec=0,
                     currentChapter=None,
                     currentImage=None,
-                    message="正在导出 PDF / ZIP…",
+                    message="正在导出 PDF / EPUB / ZIP…",
                 )
                 await asyncio.sleep(0.8)
 
@@ -261,6 +355,10 @@ class MockBackend:
                 pdf_path = os.path.join(options["download_dir"], base_name + ".pdf")
                 _write_minimal_pdf(pdf_path)
                 export_files.append(pdf_path)
+            if options["export_epub"]:
+                epub_path = os.path.join(options["download_dir"], base_name + ".epub")
+                _write_minimal_epub(epub_path)
+                export_files.append(epub_path)
             if options["export_zip"]:
                 zip_path = os.path.join(options["download_dir"], base_name + ".zip")
                 with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -277,6 +375,7 @@ class MockBackend:
                     "imagesDownloaded": total_images,
                     "failedImages": 0,
                     "failedPhotos": 0,
+                    "skippedImages": 0,
                     "durationSec": round(time.monotonic() - started, 2),
                     "message": "下载完成（演示模式）",
                 },

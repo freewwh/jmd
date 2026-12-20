@@ -8,7 +8,10 @@ from typing import Any
 
 import yaml
 
+from .epub_export import build_epub_feature
+from .pdf_export import build_pdf_feature, normalize_pdf_layout
 from .protocol import EngineError
+from .zip_export import build_zip_feature
 
 IMAGE_SUFFIX = {"original": None, "jpg": ".jpg", "png": ".png"}
 NAMING_RULES = {
@@ -83,9 +86,11 @@ def normalize_download_options(raw: dict[str, Any] | None) -> dict[str, Any]:
         naming_preset = "title"
 
     export_pdf = _bool(raw.get("exportPdf", raw.get("export_pdf")), False)
+    export_epub = _bool(raw.get("exportEpub", raw.get("export_epub")), False)
     export_zip = _bool(raw.get("exportZip", raw.get("export_zip")), False)
     keep_originals = _bool(raw.get("keepOriginals", raw.get("keep_originals")), True)
-    export_count = int(export_pdf) + int(export_zip)
+    pdf_layout = normalize_pdf_layout(raw.get("pdfLayout", raw.get("pdf_layout")))
+    export_count = int(export_pdf) + int(export_epub) + int(export_zip)
     # Deleting originals is only safe when there is exactly one exporter.
     delete_original = (not keep_originals) and export_count == 1
 
@@ -95,6 +100,8 @@ def normalize_download_options(raw: dict[str, Any] | None) -> dict[str, Any]:
         "image_format": image_format,
         "image_suffix": IMAGE_SUFFIX[image_format],
         "export_pdf": export_pdf,
+        "pdf_layout": pdf_layout,
+        "export_epub": export_epub,
         "export_zip": export_zip,
         "keep_originals": keep_originals,
         "delete_original": delete_original,
@@ -157,23 +164,30 @@ def build_option(client: dict[str, Any], download: dict[str, Any] | None = None,
 
 
 def build_export_features(options: dict[str, Any]):
-    """Build combined Feature objects for PDF / ZIP export, or return None."""
-    from jmcomic import Feature
-
+    """Build combined Feature objects for PDF / EPUB / ZIP export, or return None."""
     download_dir = options["download_dir"]
     delete_original = options["delete_original"]
     features = []
     if options["export_pdf"]:
         features.append(
-            Feature.export_pdf(
+            build_pdf_feature(
                 pdf_dir=download_dir,
+                filename_rule="[JM{Aid}]{Atitle}",
+                delete_original_file=delete_original,
+                layout=options.get("pdf_layout", "standard"),
+            )
+        )
+    if options.get("export_epub"):
+        features.append(
+            build_epub_feature(
+                epub_dir=download_dir,
                 filename_rule="[JM{Aid}]{Atitle}",
                 delete_original_file=delete_original,
             )
         )
     if options["export_zip"]:
         features.append(
-            Feature.export_zip(
+            build_zip_feature(
                 zip_dir=download_dir,
                 filename_rule="[JM{Aid}]{Atitle}",
                 delete_original_file=delete_original,

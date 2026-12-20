@@ -55,6 +55,8 @@ async def run(protocol_out: Any, mock: bool) -> None:
     handlers = {
         "engine.health": backend.health,
         "album.preview": backend.preview_album,
+        "album.search": backend.search_album,
+        "library.archive_pages": backend.library_archive_pages,
         "download.start": backend.download,
         "download.cancel": backend.cancel,
     }
