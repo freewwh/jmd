@@ -76,6 +76,7 @@ jobs:
           mkdir -p release-assets
           cp src-tauri/target/release/bundle/nsis/*-setup.exe release-assets/
           cp release/*-portable.zip release-assets/
+          (cd release-assets && sha256sum *-setup.exe *-portable.zip > SHA256SUMS.txt)
           ls -lh release-assets
 
       - name: Upload workflow artifacts
