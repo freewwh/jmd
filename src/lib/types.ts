@@ -19,11 +19,14 @@ export type ImageFormat = "original" | "jpg" | "png";
 export type ClientImpl = "api" | "html";
 export type ProxyMode = "system" | "none" | "custom";
 export type NamingPreset = "title" | "id";
+export type PdfLayout = "standard" | "seamless";
 
 export type AppSettings = {
   defaultDownloadDir: string;
   imageFormat: ImageFormat;
   exportPdf: boolean;
+  pdfLayout: PdfLayout;
+  exportEpub: boolean;
   exportZip: boolean;
   keepOriginals: boolean;
   namingPreset: NamingPreset;
@@ -40,6 +43,8 @@ export type TaskOptions = {
   downloadDir: string;
   imageFormat: ImageFormat;
   exportPdf: boolean;
+  pdfLayout: PdfLayout;
+  exportEpub: boolean;
   exportZip: boolean;
   keepOriginals: boolean;
   namingPreset: NamingPreset;
@@ -72,6 +77,7 @@ export type TaskProgress = {
   etaSec: number | null;
   currentChapter: string | null;
   currentImage: string | null;
+  skippedImages: number;
   message: string | null;
 };
 
@@ -122,6 +128,100 @@ export type AlbumPreview = {
   updateDate: string | null;
 };
 
+export type SearchMainTag = "site" | "work" | "author" | "tag";
+
+export type AlbumSearchItem = {
+  id: string;
+  title: string;
+  author: string | null;
+  tags: string[];
+  category: string | null;
+  coverDataUrl: string | null;
+};
+
+export type AlbumSearchResult = {
+  query: string;
+  page: number;
+  total: number;
+  pageSize: number;
+  pageCount: number;
+  items: AlbumSearchItem[];
+};
+
+export type LibraryChapter = {
+  index: number;
+  title: string;
+  dir: string;
+  images: string[];
+  pageCount: number;
+};
+
+export type LibraryExport = {
+  path: string;
+  kind: string;
+  sizeBytes: number;
+};
+
+export type LibraryAlbum = {
+  albumId: string;
+  title: string;
+  dirs: string[];
+  chapters: LibraryChapter[];
+  exportFiles: LibraryExport[];
+  totalPages: number;
+  sizeBytes: number;
+  coverPath: string | null;
+  updatedAt: number;
+};
+
+export type LocalChapterInfo = {
+  index: number;
+  title: string;
+  pageCount: number;
+  dir: string;
+};
+
+export type LocalAlbumStatus = {
+  dirs: string[];
+  chapters: LocalChapterInfo[];
+  totalPages: number;
+};
+
+export type ArchiveChapter = {
+  title: string;
+  pages: { path: string; name: string }[];
+};
+
+export type ArchiveChaptersResult = {
+  archivePath: string;
+  kind: string;
+  cacheDir: string;
+  chapters: ArchiveChapter[];
+};
+
+export type DeleteFailure = {
+  path: string;
+  message: string;
+};
+
+export type LibraryDeleteResult = {
+  removed: string[];
+  failed: DeleteFailure[];
+  tasks: DownloadTask[];
+};
+
+export type ReaderChapter = {
+  title: string;
+  pages: string[];
+};
+
+export type ReaderState = {
+  albumId: string;
+  title: string;
+  chapters: ReaderChapter[];
+  sourceLabel: string;
+};
+
 export type BootstrapPayload = {
   engine: EngineStatus;
   settings: AppSettings;
@@ -138,7 +238,7 @@ export type CreateTaskPayload = {
   options: TaskOptions;
 };
 
-export type PageKey = "desk" | "queue" | "settings" | "logs";
+export type PageKey = "desk" | "library" | "queue" | "settings" | "logs";
 
 export type ToastKind = "success" | "error" | "info";
 

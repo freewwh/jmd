@@ -1,5 +1,48 @@
 use serde::{Deserialize, Serialize};
 
+fn default_pdf_layout() -> String {
+    "standard".to_string()
+}
+
+/// Normalize a local filesystem path so it can be used by Windows shell APIs.
+///
+/// `jmcomic` builds save paths by joining segments with `/`, producing mixed
+/// separators such as `C:/Users/.../downloads/[JM123] title`. Windows shell
+/// APIs (`ILCreateFromPathW`, Explorer, `ShellExecuteEx`) reject those paths
+/// with "Windows cannot access the specified device, path, or file", so this
+/// converts them to native separators and drops redundant ones.
+pub fn normalize_path(input: &str) -> String {
+    let trimmed = input.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    #[cfg(windows)]
+    {
+        let mut path = trimmed.replace('/', "\\");
+        if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+            path = format!(r"\\{}", rest);
+        } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+            path = rest.to_string();
+        }
+        let unc = path.starts_with(r"\\");
+        let mut collapsed = String::with_capacity(path.len());
+        for ch in path.chars() {
+            if ch == '\\' && collapsed.ends_with('\\') && !(unc && collapsed.len() < 2) {
+                continue;
+            }
+            collapsed.push(ch);
+        }
+        while collapsed.len() > 3 && collapsed.ends_with('\\') {
+            collapsed.pop();
+        }
+        collapsed
+    }
+    #[cfg(not(windows))]
+    {
+        trimmed.to_string()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineHealth {
@@ -66,6 +109,10 @@ pub struct AppSettings {
     pub default_download_dir: String,
     pub image_format: String,
     pub export_pdf: bool,
+    #[serde(default = "default_pdf_layout")]
+    pub pdf_layout: String,
+    #[serde(default)]
+    pub export_epub: bool,
     pub export_zip: bool,
     pub keep_originals: bool,
     pub naming_preset: String,
@@ -84,6 +131,8 @@ impl AppSettings {
             default_download_dir: download_dir,
             image_format: "original".to_string(),
             export_pdf: false,
+            pdf_layout: default_pdf_layout(),
+            export_epub: false,
             export_zip: false,
             keep_originals: true,
             naming_preset: "title".to_string(),
@@ -104,6 +153,9 @@ impl AppSettings {
         if !matches!(self.naming_preset.as_str(), "title" | "id") {
             self.naming_preset = "title".to_string();
         }
+        if !matches!(self.pdf_layout.as_str(), "standard" | "seamless") {
+            self.pdf_layout = default_pdf_layout();
+        }
         if !matches!(self.client_impl.as_str(), "api" | "html") {
             self.client_impl = "api".to_string();
         }
@@ -116,7 +168,7 @@ impl AppSettings {
         self.image_concurrency = self.image_concurrency.clamp(1, 20);
         self.photo_concurrency = self.photo_concurrency.clamp(1, 8);
         self.proxy_url = self.proxy_url.trim().to_string();
-        self.default_download_dir = self.default_download_dir.trim().to_string();
+        self.default_download_dir = normalize_path(&self.default_download_dir);
         self
     }
 }
@@ -127,6 +179,10 @@ pub struct TaskOptions {
     pub download_dir: String,
     pub image_format: String,
     pub export_pdf: bool,
+    #[serde(default = "default_pdf_layout")]
+    pub pdf_layout: String,
+    #[serde(default)]
+    pub export_epub: bool,
     pub export_zip: bool,
     pub keep_originals: bool,
     pub naming_preset: String,
@@ -145,6 +201,9 @@ impl TaskOptions {
         if !matches!(self.naming_preset.as_str(), "title" | "id") {
             self.naming_preset = "title".to_string();
         }
+        if !matches!(self.pdf_layout.as_str(), "standard" | "seamless") {
+            self.pdf_layout = default_pdf_layout();
+        }
         if !matches!(self.client_impl.as_str(), "api" | "html") {
             self.client_impl = "api".to_string();
         }
@@ -153,7 +212,7 @@ impl TaskOptions {
         }
         self.image_concurrency = self.image_concurrency.clamp(1, 20);
         self.photo_concurrency = self.photo_concurrency.clamp(1, 8);
-        self.download_dir = self.download_dir.trim().to_string();
+        self.download_dir = normalize_path(&self.download_dir);
         self.proxy_url = self.proxy_url.trim().to_string();
         self
     }
@@ -191,6 +250,8 @@ pub struct TaskProgress {
     pub current_chapter: Option<String>,
     #[serde(default)]
     pub current_image: Option<String>,
+    #[serde(default)]
+    pub skipped_images: u32,
     #[serde(default)]
     pub message: Option<String>,
 }
@@ -263,6 +324,8 @@ pub struct ProgressEvent {
     #[allow(dead_code)]
     pub failed_images: Option<u32>,
     #[serde(default)]
+    pub skipped_images: Option<u32>,
+    #[serde(default)]
     pub message: Option<String>,
 }
 
@@ -283,6 +346,8 @@ pub struct CompletedEvent {
     pub failed_images: Option<u32>,
     #[serde(default)]
     pub failed_photos: Option<u32>,
+    #[serde(default)]
+    pub skipped_images: Option<u32>,
     #[serde(default)]
     #[allow(dead_code)]
     pub duration_sec: Option<f64>,
@@ -309,4 +374,94 @@ pub struct CancelledEvent {
     #[serde(default)]
     #[allow(dead_code)]
     pub duration_sec: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryChapter {
+    pub index: u32,
+    pub title: String,
+    pub dir: String,
+    pub images: Vec<String>,
+    pub page_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryExport {
+    pub path: String,
+    pub kind: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryAlbum {
+    pub album_id: String,
+    pub title: String,
+    pub dirs: Vec<String>,
+    pub chapters: Vec<LibraryChapter>,
+    pub export_files: Vec<LibraryExport>,
+    pub total_pages: u32,
+    pub size_bytes: u64,
+    pub cover_path: Option<String>,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalChapterInfo {
+    pub index: u32,
+    pub title: String,
+    pub page_count: u32,
+    pub dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalAlbumStatus {
+    pub dirs: Vec<String>,
+    pub chapters: Vec<LocalChapterInfo>,
+    pub total_pages: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteFailure {
+    pub path: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryDeleteResult {
+    pub removed: Vec<String>,
+    pub failed: Vec<DeleteFailure>,
+    pub tasks: Vec<DownloadTask>,
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::normalize_path;
+
+    #[test]
+    fn normalizes_forward_slash_windows_paths() {
+        assert_eq!(
+            normalize_path(r#""C:/Users/Demo/Downloads/JMComic Desk/[JM123] 标题/""#),
+            r"C:\Users\Demo\Downloads\JMComic Desk\[JM123] 标题"
+        );
+        assert_eq!(
+            normalize_path("C:/Users/Demo//Downloads/./book/"),
+            r"C:\Users\Demo\Downloads\.\book"
+        );
+    }
+
+    #[test]
+    fn keeps_roots_unc_and_empty_values() {
+        assert_eq!(normalize_path("C:/"), r"C:\");
+        assert_eq!(normalize_path(r"\\?\C:\a\b"), r"C:\a\b");
+        assert_eq!(normalize_path(r"\\?\UNC\server\share\dir\"), r"\\server\share\dir");
+        assert_eq!(normalize_path(r"\\server\share\dir\"), r"\\server\share\dir");
+        assert_eq!(normalize_path("  "), "");
+    }
 }

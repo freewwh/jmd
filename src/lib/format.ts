@@ -102,6 +102,29 @@ export function fileName(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+export function dirName(path: string): string {
+  const index = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+  return index > 0 ? path.slice(0, index) : path;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const exponent = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  const value = bytes / 1024 ** exponent;
+  return `${value >= 100 || exponent === 0 ? Math.round(value) : value.toFixed(1)} ${units[exponent]}`;
+}
+
+/** True when the input should be treated as an album id / link instead of a title search. */
+export function isAlbumReference(text: string): boolean {
+  const value = text.trim();
+  if (!value) return false;
+  if (/\/album\/\d+/i.test(value) || /\/photo\/\d+/i.test(value)) return true;
+  if (/^(?:jm)?[\s\-_#]*\d+$/i.test(value)) return true;
+  if (/^作品\s*\d+$/i.test(value)) return true;
+  return false;
+}
+
 export function toApiError(error: unknown): ApiError {
   if (typeof error === "string") {
     return { code: "ERROR", message: error };

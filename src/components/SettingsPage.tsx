@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   ArrowClockwise,
+  BookOpen,
   Cpu,
   Desktop,
   DownloadSimple,
@@ -18,7 +19,7 @@ import {
   WarningCircle,
 } from "@phosphor-icons/react";
 
-import type { AppSettings, ClientImpl, EngineStatus, ImageFormat, NamingPreset, PageKey, ProxyMode, ThemeMode } from "../lib/types";
+import type { AppSettings, ClientImpl, EngineStatus, ImageFormat, NamingPreset, PageKey, PdfLayout, ProxyMode, ThemeMode } from "../lib/types";
 import { clamp, cx, toApiError } from "../lib/format";
 import { pickFolder } from "../lib/api";
 import { PageHeader } from "./PageHeader";
@@ -59,11 +60,11 @@ export function SettingsPage({
   }, [settings]);
 
   const isDirty = JSON.stringify(draft) !== JSON.stringify(settings);
-  const exportCount = Number(draft.exportPdf) + Number(draft.exportZip);
+  const exportCount = Number(draft.exportPdf) + Number(draft.exportEpub) + Number(draft.exportZip);
   const effectiveKeepOriginals = exportCount === 1 ? draft.keepOriginals : true;
   const keepOriginalDescription =
     exportCount === 0
-      ? "选择 ZIP 或 PDF 后，可决定是否保留原始图片"
+      ? "选择 ZIP、PDF 或 EPUB 后，可决定是否保留原始图片"
       : exportCount > 1
         ? "同时导出多种格式时会自动保留原图"
         : draft.keepOriginals
@@ -223,11 +224,45 @@ export function SettingsPage({
                 <FilePdf size={18} />
                 <span>
                   <strong>PDF 文档</strong>
-                  <small>整本合并</small>
+                  <small>整本合并 · 带目录</small>
+                </span>
+              </label>
+              <label className={cx("check-chip", draft.exportEpub && "is-checked")}>
+                <input
+                  type="checkbox"
+                  checked={draft.exportEpub}
+                  onChange={(event) => update("exportEpub", event.target.checked)}
+                />
+                <BookOpen size={18} />
+                <span>
+                  <strong>EPUB 电子书</strong>
+                  <small>分章目录 · 固定版式</small>
                 </span>
               </label>
             </div>
           </Field>
+
+          {draft.exportPdf ? (
+            <Field
+              label="PDF 排版"
+              hint={
+                draft.pdfLayout === "seamless"
+                  ? "按章节纵向拼接为无缝长页，连续滚动时不再有页间黑缝；长页过高会自动分张。"
+                  : "每张图片一页，统一按像素尺寸换算页面，避免页面大小忽大忽小。"
+              }
+              className="span-2"
+            >
+              <SegmentedControl<PdfLayout>
+                value={draft.pdfLayout}
+                onChange={(value) => update("pdfLayout", value)}
+                ariaLabel="PDF 排版"
+                options={[
+                  { value: "standard", label: "标准分页" },
+                  { value: "seamless", label: "无缝长页" },
+                ]}
+              />
+            </Field>
+          ) : null}
 
           <div className="span-2 option-switch-box">
             <Switch

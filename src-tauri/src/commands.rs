@@ -52,6 +52,235 @@ pub async fn preview_album(input: String, state: AppStateRef<'_>) -> Result<Valu
 }
 
 #[tauri::command]
+pub async fn search_albums(
+    query: String,
+    page: Option<u32>,
+    main_tag: Option<u32>,
+    state: AppStateRef<'_>,
+) -> Result<Value, ApiError> {
+    let state = Arc::clone(&state);
+    let query = query.trim().to_string();
+    if query.is_empty() {
+        return Err(ApiError::new("INVALID_INPUT", "请输入要搜索的标题关键词。"));
+    }
+    state
+        .engine
+        .start(Arc::downgrade(&state))
+        .await
+        .map_err(|error| {
+            ApiError::new("ENGINE_UNAVAILABLE", "下载引擎未就绪，请稍后重试或重启引擎。")
+                .with_detail(error.to_string())
+        })?;
+    let settings = state.settings_snapshot();
+    let params = json!({
+        "query": query,
+        "page": page.unwrap_or(1).max(1),
+        "mainTag": main_tag.unwrap_or(0),
+        "clientImpl": settings.client_impl,
+        "proxyMode": settings.proxy_mode,
+        "proxyUrl": settings.proxy_url,
+        "cacheDir": state.paths.cache_dir.to_string_lossy(),
+    });
+    state
+        .engine
+        .request("album.search", params, Duration::from_secs(90))
+        .await
+}
+
+#[tauri::command]
+pub async fn library_scan(state: AppStateRef<'_>) -> Result<Vec<LibraryAlbum>, ApiError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || crate::library::scan_library(&state))
+        .await
+        .map_err(|error| ApiError::internal(format!("扫描书架失败：{error}")))
+}
+
+#[tauri::command]
+pub async fn library_delete(
+    album_id: String,
+    dirs: Vec<String>,
+    export_files: Vec<String>,
+    delete_originals: bool,
+    delete_exports: bool,
+    state: AppStateRef<'_>,
+) -> Result<LibraryDeleteResult, ApiError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::library::delete_library_items(
+            &state,
+            &album_id,
+            &dirs,
+            &export_files,
+            delete_originals,
+            delete_exports,
+        )
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("删除失败：{error}")))?
+}
+
+#[tauri::command]
+pub async fn library_archive_chapters(
+    archive_path: String,
+    state: AppStateRef<'_>,
+) -> Result<Value, ApiError> {
+    let state = Arc::clone(&state);
+    state
+        .engine
+        .start(Arc::downgrade(&state))
+        .await
+        .map_err(|error| {
+            ApiError::new("ENGINE_UNAVAILABLE", "下载引擎未就绪，无法解压读取导出文件。")
+                .with_detail(error.to_string())
+        })?;
+    let params = json!({
+        "archivePath": archive_path,
+        "cacheDir": state.paths.cache_dir.to_string_lossy(),
+    });
+    state
+        .engine
+        .request("library.archive_pages", params, Duration::from_secs(180))
+        .await
+}
+
+#[tauri::command]
+pub fn album_local_status(
+    download_dir: String,
+    album_id: String,
+    title: String,
+) -> LocalAlbumStatus {
+    crate::library::album_local_status(&download_dir, &album_id, &title)
+}
+
+/// Open a path with the Windows shell (Explorer for folders, the registered
+/// default handler for files).
+///
+/// `tauri_plugin_opener::open_path` delegates to the `open` crate, which on
+/// Windows spawns `powershell.exe` (Invoke-Item) and falls back to
+/// `explorer.exe`. Those launchers are slow, flash consoles, can be blocked by
+/// security software and report the infamous "Windows 无法访问指定设备、路径或文件"
+/// dialog when the hand-off fails. Calling `ShellExecuteExW` directly with a
+/// normalized native path hands the request straight to the running Explorer
+/// shell and reports failures as error codes instead of system dialogs.
+#[cfg(windows)]
+fn shell_execute(path: &str, verb: Option<&str>, class: Option<&str>) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    const SEE_MASK_FLAG_NO_UI: u32 = 0x0000_0400;
+
+    let to_wide = |value: &str| -> Vec<u16> {
+        std::ffi::OsStr::new(value)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let file = to_wide(path);
+    let verb_w = verb.map(to_wide);
+    let class_w = class.map(to_wide);
+
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_FLAG_NO_UI;
+    info.nShow = SW_SHOWNORMAL;
+    info.lpFile = file.as_ptr();
+    info.lpVerb = verb_w.as_ref().map_or(std::ptr::null(), |value| value.as_ptr());
+    info.lpClass = class_w.as_ref().map_or(std::ptr::null(), |value| value.as_ptr());
+
+    let ok = unsafe { ShellExecuteExW(&mut info) };
+    if ok != 0 {
+        Ok(())
+    } else {
+        let code = unsafe { GetLastError() };
+        Err(format!("ShellExecuteExW failed with Win32 error {code}"))
+    }
+}
+
+/// Nearest existing ancestor directory of a missing path (used so that a
+/// deleted album folder still opens the download root instead of failing).
+fn nearest_existing_dir(path: &std::path::Path) -> Option<PathBuf> {
+    let mut current = if path.is_dir() {
+        Some(path.to_path_buf())
+    } else {
+        path.parent().map(|parent| parent.to_path_buf())
+    };
+    while let Some(candidate) = current {
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+        current = candidate.parent().map(|parent| parent.to_path_buf());
+    }
+    None
+}
+
+#[tauri::command]
+pub fn open_file(path: String, state: AppStateRef<'_>) -> Result<(), ApiError> {
+    let normalized = crate::models::normalize_path(&path);
+    if normalized.is_empty() {
+        return Err(ApiError::new("PATH_EMPTY", "没有可打开的文件路径。"));
+    }
+    let target = PathBuf::from(&normalized);
+    if !target.is_file() {
+        return Err(
+            ApiError::new("PATH_NOT_FOUND", "文件不存在，可能已被移动或删除。")
+                .with_detail(&normalized),
+        );
+    }
+
+    #[cfg(windows)]
+    {
+        let _ = &state;
+        return shell_execute(&normalized, None, None)
+            .map_err(|detail| ApiError::new("OPEN_FAILED", "无法打开文件。").with_detail(detail));
+    }
+
+    #[cfg(not(windows))]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        state
+            .app
+            .opener()
+            .open_path(normalized, None::<&str>)
+            .map(|_| ())
+            .map_err(|err| ApiError::new("OPEN_FAILED", "无法打开文件。").with_detail(err.to_string()))
+    }
+}
+
+#[tauri::command]
+pub fn read_image_file(path: String) -> Result<String, ApiError> {
+    use base64::Engine as _;
+
+    let target = PathBuf::from(crate::models::normalize_path(&path));
+    let extension = target
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = match extension.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "avif" => "image/avif",
+        _ => {
+            return Err(ApiError::new("INVALID_INPUT", "不支持的图片格式。"));
+        }
+    };
+    let metadata = std::fs::metadata(&target)
+        .map_err(|_| ApiError::new("PATH_NOT_FOUND", "图片不存在。"))?;
+    if metadata.len() > 64 * 1024 * 1024 {
+        return Err(ApiError::new("FILE_TOO_LARGE", "图片文件过大，无法在阅读器中显示。"));
+    }
+    let bytes = std::fs::read(&target)
+        .map_err(|error| ApiError::new("READ_FAILED", "读取图片失败。").with_detail(error.to_string()))?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{mime};base64,{encoded}"))
+}
+
+#[tauri::command]
 pub fn update_settings(
     settings: AppSettings,
     state: AppStateRef<'_>,
@@ -241,27 +470,86 @@ pub fn remove_task(task_id: String, state: AppStateRef<'_>) -> Result<Vec<Downlo
 }
 
 #[tauri::command]
-pub fn open_folder(path: String) -> Result<(), ApiError> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
+pub fn open_folder(path: String, state: AppStateRef<'_>) -> Result<(), ApiError> {
+    use tauri_plugin_opener::OpenerExt;
+
+    let normalized = crate::models::normalize_path(&path);
+    if normalized.is_empty() {
         return Err(ApiError::new("PATH_EMPTY", "没有可打开的文件夹路径。"));
     }
-    let target = PathBuf::from(trimmed);
-    if !target.exists() {
-        return Err(
-            ApiError::new("PATH_NOT_FOUND", "文件夹不存在，可能尚未创建。").with_detail(trimmed),
-        );
-    }
-    #[cfg(windows)]
-    let result = std::process::Command::new("explorer").arg(&target).spawn();
-    #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg(&target).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let result = std::process::Command::new("xdg-open").arg(&target).spawn();
+    let target = PathBuf::from(&normalized);
+    let metadata = std::fs::metadata(&target).ok();
 
-    result
-        .map(|_| ())
-        .map_err(|err| ApiError::new("OPEN_FAILED", "无法打开文件夹。").with_detail(err.to_string()))
+    // 单文件导出（如 PDF/EPUB）时定位到所在文件夹并选中该文件。
+    if metadata.as_ref().map(|meta| meta.is_file()).unwrap_or(false) {
+        #[cfg(windows)]
+        {
+            if state.app.opener().reveal_item_in_dir(&target).is_ok() {
+                return Ok(());
+            }
+            return shell_execute(&normalized, None, None).map_err(|detail| {
+                ApiError::new("OPEN_FAILED", "无法在文件夹中定位该文件。").with_detail(detail)
+            });
+        }
+        #[cfg(not(windows))]
+        {
+            return state
+                .app
+                .opener()
+                .reveal_item_in_dir(&target)
+                .map_err(|err| {
+                    ApiError::new("OPEN_FAILED", "无法在文件夹中定位该文件。")
+                        .with_detail(err.to_string())
+                });
+        }
+    }
+
+    // 目录已不存在（例如被手动删除）时回退到最近存在的上级目录。
+    let directory = if metadata.as_ref().map(|meta| meta.is_dir()).unwrap_or(false) {
+        normalized.clone()
+    } else {
+        nearest_existing_dir(&target)
+            .map(|dir| dir.to_string_lossy().to_string())
+            .ok_or_else(|| {
+                ApiError::new("PATH_NOT_FOUND", "文件夹不存在，可能尚未创建。")
+                    .with_detail(&normalized)
+            })?
+    };
+
+    #[cfg(windows)]
+    {
+        // 直接调用 ShellExecuteExW（"open" 交给已运行的系统资源管理器），
+        // 不经过 `open` crate 的 powershell.exe / explorer.exe 启动链，
+        // 避免慢启动、黑框闪烁、被杀软拦截以及“Windows 无法访问指定设备、
+        // 路径或文件”的系统弹窗；失败时返回错误码由界面提示。
+        if let Err(primary) = shell_execute(&directory, Some("open"), None) {
+            if shell_execute(&directory, Some("explore"), Some("folder")).is_ok() {
+                return Ok(());
+            }
+            // 最后回退：在父文件夹中选中该目录（同样走 Shell PIDL，不启动子进程）。
+            if state
+                .app
+                .opener()
+                .reveal_item_in_dir(PathBuf::from(&directory))
+                .is_ok()
+            {
+                return Ok(());
+            }
+            return Err(ApiError::new("OPEN_FAILED", "无法打开文件夹。").with_detail(primary));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = &directory;
+        state
+            .app
+            .opener()
+            .open_path(directory, None::<&str>)
+            .map(|_| ())
+            .map_err(|err| ApiError::new("OPEN_FAILED", "无法打开文件夹。").with_detail(err.to_string()))
+    }
 }
 
 #[tauri::command]

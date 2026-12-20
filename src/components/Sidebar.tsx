@@ -1,5 +1,6 @@
 import {
   ArrowClockwise,
+  Books,
   DownloadSimple,
   ListChecks,
   ShieldCheck,
@@ -17,6 +18,7 @@ const NAV_ITEMS: Array<{
   icon: typeof DownloadSimple;
 }> = [
   { key: "desk", label: "下载台", hint: "解析与下载", icon: DownloadSimple },
+  { key: "library", label: "书架", hint: "阅读与清理", icon: Books },
   { key: "queue", label: "任务队列", hint: "进度与历史", icon: ListChecks },
   { key: "settings", label: "设置", hint: "引擎与偏好", icon: SlidersHorizontal },
   { key: "logs", label: "运行日志", hint: "诊断信息", icon: Terminal },

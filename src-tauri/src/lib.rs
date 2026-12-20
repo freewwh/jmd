@@ -1,5 +1,6 @@
 mod commands;
 mod engine;
+mod library;
 mod models;
 mod state;
 
@@ -43,16 +44,23 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::app_bootstrap,
             commands::preview_album,
+            commands::search_albums,
             commands::update_settings,
             commands::create_task,
             commands::cancel_task,
             commands::retry_task,
             commands::remove_task,
             commands::open_folder,
+            commands::open_file,
             commands::list_tasks,
             commands::get_logs,
             commands::clear_logs,
             commands::restart_engine,
+            commands::library_scan,
+            commands::library_delete,
+            commands::library_archive_chapters,
+            commands::album_local_status,
+            commands::read_image_file,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

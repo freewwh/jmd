@@ -23,12 +23,22 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["**"]
+      }
     }
   },
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "publisher": "jmd",
+    "copyright": "Copyright © 2026 jmd",
+    "homepage": "https://github.com/freewwh/jmd",
+    "shortDescription": "JMComic Desk 漫画下载台",
+    "longDescription": "基于 Tauri 的漫画下载与归档桌面工具：解析作品、批量下载章节，支持导出带目录的 PDF（标准分页 / 无缝长页）、EPUB 与 ZIP。",
+    "licenseFile": "../LICENSE",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -38,6 +48,13 @@
     ],
     "resources": {
       "../engine/dist/jm-engine/": "engine/"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese"],
+        "displayLanguageSelector": false
+      }
     }
   }
 }

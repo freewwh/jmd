@@ -222,7 +222,24 @@ fn load_tasks(paths: &AppPaths) -> Vec<DownloadTask> {
     let Ok(text) = fs::read_to_string(path) else {
         return Vec::new();
     };
-    serde_json::from_str::<Vec<DownloadTask>>(&text).unwrap_or_default()
+    let mut tasks = serde_json::from_str::<Vec<DownloadTask>>(&text).unwrap_or_default();
+    // Older records stored jmcomic's mixed `C:/...` paths; normalize them on
+    // load so "open folder" and path comparisons keep working.
+    for task in &mut tasks {
+        task.options.download_dir = normalize_path(&task.options.download_dir);
+        task.output_dir = task
+            .output_dir
+            .as_deref()
+            .map(normalize_path)
+            .filter(|value| !value.is_empty());
+        task.export_files = task
+            .export_files
+            .iter()
+            .map(|value| normalize_path(value))
+            .filter(|value| !value.is_empty())
+            .collect();
+    }
+    tasks
 }
 
 fn write_tasks(paths: &AppPaths, tasks: &[DownloadTask]) {
@@ -301,6 +318,8 @@ fn build_download_params(state: &AppState, task: &DownloadTask) -> Value {
             "downloadDir": options.download_dir,
             "imageFormat": options.image_format,
             "exportPdf": options.export_pdf,
+            "pdfLayout": options.pdf_layout,
+            "exportEpub": options.export_epub,
             "exportZip": options.export_zip,
             "keepOriginals": options.keep_originals,
             "namingPreset": options.naming_preset,
@@ -421,6 +440,9 @@ fn handle_progress(state: &Arc<AppState>, data: Value) {
         if let Some(value) = event.current_image {
             progress.current_image = Some(value);
         }
+        if let Some(value) = event.skipped_images {
+            progress.skipped_images = value;
+        }
         if let Some(value) = event.message {
             progress.message = Some(value);
         }
@@ -460,9 +482,19 @@ async fn handle_completed(state: Arc<AppState>, data: Value) {
         task.progress.eta_sec = Some(0);
         task.progress.current_chapter = None;
         task.progress.current_image = None;
+        task.progress.skipped_images = event.skipped_images.unwrap_or(0);
         task.progress.message = event.message.clone();
-        task.output_dir = event.output_dir;
-        task.export_files = event.export_files;
+        task.output_dir = event
+            .output_dir
+            .as_deref()
+            .map(normalize_path)
+            .filter(|value| !value.is_empty());
+        task.export_files = event
+            .export_files
+            .iter()
+            .map(|value| normalize_path(value))
+            .filter(|value| !value.is_empty())
+            .collect();
         task.error = if status == "completed_with_errors" {
             Some(
                 ApiError::new(

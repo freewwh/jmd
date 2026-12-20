@@ -175,7 +175,13 @@ function TaskCard({
             {task.options.exportPdf ? (
               <>
                 <span className="dot-sep">·</span>
-                <span>PDF</span>
+                <span>{task.options.pdfLayout === "seamless" ? "PDF（无缝长页）" : "PDF"}</span>
+              </>
+            ) : null}
+            {task.options.exportEpub ? (
+              <>
+                <span className="dot-sep">·</span>
+                <span>EPUB</span>
               </>
             ) : null}
             {duration !== null && !active ? (

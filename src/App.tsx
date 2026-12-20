@@ -5,12 +5,15 @@ import { CircleNotch, WarningCircle } from "@phosphor-icons/react";
 import * as api from "./lib/api";
 import type {
   AlbumPreview,
+  AlbumSearchItem,
+  AlbumSearchResult,
   ApiError,
   AppSettings,
   CreateTaskPayload,
   DownloadTask,
   EngineStatus,
   PageKey,
+  SearchMainTag,
   TaskStatus,
   ToastItem,
   ToastKind,
@@ -18,6 +21,7 @@ import type {
 import {
   errorMessage,
   isActiveStatus,
+  isAlbumReference,
   isTerminalStatus,
   orderTasks,
   toApiError,
@@ -25,6 +29,7 @@ import {
 import { Sidebar } from "./components/Sidebar";
 import { PageHeader } from "./components/PageHeader";
 import { DownloadPage } from "./components/DownloadPage";
+import { LibraryPage } from "./components/LibraryPage";
 import { QueuePage } from "./components/QueuePage";
 import { SettingsPage } from "./components/SettingsPage";
 import { LogsPage } from "./components/LogsPage";
@@ -52,6 +57,11 @@ export default function App() {
   const [parseError, setParseError] = useState<ApiError | null>(null);
   const [preview, setPreview] = useState<AlbumPreview | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<ApiError | null>(null);
+  const [searchResult, setSearchResult] = useState<AlbumSearchResult | null>(null);
+  const [searchMainTag, setSearchMainTag] = useState<SearchMainTag>("site");
+  const [selectingSearchId, setSelectingSearchId] = useState<string | null>(null);
   const [noticeOpen, setNoticeOpen] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -79,7 +89,14 @@ export default function App() {
       previousStatusRef.current.set(task.id, task.status);
       if (previous && isActiveStatus(previous) && isTerminalStatus(task.status)) {
         if (task.status === "completed") {
-          pushToast("success", "下载完成", `《${task.title}》已保存到本地`);
+          const skipped = task.progress.skippedImages ?? 0;
+          pushToast(
+            "success",
+            "下载完成",
+            skipped > 0
+              ? `《${task.title}》已保存，跳过 ${skipped} 张已存在的图片，可在书架中阅读`
+              : `《${task.title}》已保存到本地，可在书架中阅读`,
+          );
         } else if (task.status === "completed_with_errors") {
           pushToast(
             "info",
@@ -173,15 +190,15 @@ export default function App() {
   const handleInputChange = (value: string) => {
     setInput(value);
     if (parseError) setParseError(null);
+    if (searchError) setSearchError(null);
+    if (searchResult) setSearchResult(null);
     if (preview) {
       setPreview(null);
       setSelected(new Set());
     }
   };
 
-  const handleParse = async () => {
-    const value = input.trim();
-    if (!value || parsing) return;
+  const loadPreview = async (value: string) => {
     setParsing(true);
     setParseError(null);
     try {
@@ -195,6 +212,64 @@ export default function App() {
     } finally {
       setParsing(false);
     }
+  };
+
+  const runSearch = async (query: string, page: number, tag: SearchMainTag) => {
+    setSearching(true);
+    setSearchError(null);
+    setPreview(null);
+    setSelected(new Set());
+    try {
+      const result = await api.searchAlbums(query, page, tag);
+      setSearchResult(result);
+    } catch (error) {
+      setSearchError(toApiError(error));
+      setSearchResult(null);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleParse = async () => {
+    const value = input.trim();
+    if (!value || parsing || searching) return;
+    if (isAlbumReference(value)) {
+      setSearchError(null);
+      setSearchResult(null);
+      await loadPreview(value);
+      return;
+    }
+    await runSearch(value, 1, searchMainTag);
+  };
+
+  const handleSearchPage = (page: number) => {
+    const value = input.trim();
+    if (!value || searching) return;
+    void runSearch(value, page, searchMainTag);
+  };
+
+  const handleSearchMainTagChange = (tag: SearchMainTag) => {
+    setSearchMainTag(tag);
+    const value = input.trim();
+    if (value && !isAlbumReference(value) && searchResult) {
+      void runSearch(value, 1, tag);
+    }
+  };
+
+  const handleSelectSearchItem = async (item: AlbumSearchItem) => {
+    if (parsing || selectingSearchId) return;
+    setSelectingSearchId(item.id);
+    try {
+      await loadPreview(item.id);
+    } finally {
+      setSelectingSearchId(null);
+    }
+  };
+
+  const handleBackToSearch = () => {
+    setPreview(null);
+    setSelected(new Set());
+    setParseError(null);
   };
 
   const handleCreateTask = async (payload: CreateTaskPayload) => {
@@ -247,6 +322,14 @@ export default function App() {
       await api.openFolder(path);
     } catch (error) {
       pushToast("error", "无法打开文件夹", errorMessage(error));
+    }
+  };
+
+  const handleOpenFile = async (path: string) => {
+    try {
+      await api.openFile(path);
+    } catch (error) {
+      pushToast("error", "无法打开文件", errorMessage(error));
     }
   };
 
@@ -368,7 +451,7 @@ export default function App() {
             <div className="page-stack">
               <PageHeader
                 title="下载台"
-                description="把 JM 编号或作品链接，变成整理好的本地漫画文件夹。"
+                description="输入 JM 编号、作品链接或标题关键词，把漫画下载并整理到本地。"
                 engine={engine}
                 resolvedTheme={resolvedTheme}
                 onToggleTheme={handleToggleTheme}
@@ -386,6 +469,15 @@ export default function App() {
                 onSelectedChange={setSelected}
                 activeTask={activeTask}
                 recentTask={recentTask}
+                searching={searching}
+                searchError={searchError}
+                searchResult={searchResult}
+                searchMainTag={searchMainTag}
+                selectingSearchId={selectingSearchId}
+                onSearch={handleSearchPage}
+                onSearchMainTagChange={handleSearchMainTagChange}
+                onSelectSearchItem={handleSelectSearchItem}
+                onBackToSearch={handleBackToSearch}
                 onCreateTask={handleCreateTask}
                 onCancelTask={handleCancelTask}
                 onRetryTask={handleRetryTask}
@@ -394,6 +486,18 @@ export default function App() {
                 onGoSettings={() => setPage("settings")}
               />
             </div>
+          ) : page === "library" ? (
+            <LibraryPage
+              engine={engine}
+              tasks={tasks}
+              resolvedTheme={resolvedTheme}
+              onToggleTheme={handleToggleTheme}
+              onOpenFolder={handleOpenFolder}
+              onOpenFile={handleOpenFile}
+              onTasksReplaced={setTasks}
+              onToast={pushToast}
+              onGoDesk={() => setPage("desk")}
+            />
           ) : page === "queue" ? (
             <QueuePage
               tasks={orderedTasks}

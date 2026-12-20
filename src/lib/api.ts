@@ -1,15 +1,22 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 
 import type {
   AlbumPreview,
+  AlbumSearchResult,
   ApiError,
   AppSettings,
+  ArchiveChaptersResult,
   BootstrapPayload,
   CreateTaskPayload,
   DownloadTask,
   EngineStatus,
+  LibraryAlbum,
+  LibraryChapter,
+  LibraryDeleteResult,
+  LocalAlbumStatus,
+  SearchMainTag,
   TaskOptions,
   TaskProgress,
 } from "./types";
@@ -19,12 +26,85 @@ const IS_TAURI = typeof window !== "undefined" && "__TAURI_INTERNALS__" in windo
 
 const delay = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
+/** Turn a local file path into something an <img> can load. */
+export function mediaSrc(path: string): string {
+  if (!path) return "";
+  if (/^(data:|https?:|blob:)/i.test(path)) return path;
+  return IS_TAURI ? convertFileSrc(path) : path;
+}
+
 export async function bootstrap(): Promise<BootstrapPayload> {
   return IS_TAURI ? invoke<BootstrapPayload>("app_bootstrap") : mock.bootstrap();
 }
 
 export async function previewAlbum(input: string): Promise<AlbumPreview> {
   return IS_TAURI ? invoke<AlbumPreview>("preview_album", { input }) : mock.previewAlbum(input);
+}
+
+const SEARCH_TAG_CODES: Record<SearchMainTag, number> = { site: 0, work: 1, author: 2, tag: 3 };
+
+export async function searchAlbums(
+  query: string,
+  page = 1,
+  mainTag: SearchMainTag = "site",
+): Promise<AlbumSearchResult> {
+  return IS_TAURI
+    ? invoke<AlbumSearchResult>("search_albums", {
+        query,
+        page,
+        mainTag: SEARCH_TAG_CODES[mainTag] ?? 0,
+      })
+    : mock.searchAlbums(query, page, mainTag);
+}
+
+export async function albumLocalStatus(
+  downloadDir: string,
+  albumId: string,
+  title: string,
+): Promise<LocalAlbumStatus> {
+  return IS_TAURI
+    ? invoke<LocalAlbumStatus>("album_local_status", { downloadDir, albumId, title })
+    : mock.albumLocalStatus(downloadDir, albumId, title);
+}
+
+export async function libraryScan(): Promise<LibraryAlbum[]> {
+  return IS_TAURI ? invoke<LibraryAlbum[]>("library_scan") : mock.libraryScan();
+}
+
+export async function libraryDelete(payload: {
+  albumId: string;
+  dirs: string[];
+  exportFiles: string[];
+  deleteOriginals: boolean;
+  deleteExports: boolean;
+}): Promise<LibraryDeleteResult> {
+  return IS_TAURI
+    ? invoke<LibraryDeleteResult>("library_delete", {
+        albumId: payload.albumId,
+        dirs: payload.dirs,
+        exportFiles: payload.exportFiles,
+        deleteOriginals: payload.deleteOriginals,
+        deleteExports: payload.deleteExports,
+      })
+    : mock.libraryDelete(payload);
+}
+
+export async function libraryArchiveChapters(archivePath: string): Promise<ArchiveChaptersResult> {
+  return IS_TAURI
+    ? invoke<ArchiveChaptersResult>("library_archive_chapters", { archivePath })
+    : mock.libraryArchiveChapters(archivePath);
+}
+
+export async function openFile(path: string): Promise<void> {
+  if (IS_TAURI) {
+    await invoke("open_file", { path });
+  } else {
+    await mock.openFile(path);
+  }
+}
+
+export async function readImageFile(path: string): Promise<string> {
+  return IS_TAURI ? invoke<string>("read_image_file", { path }) : mock.readImageFile(path);
 }
 
 export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
@@ -127,6 +207,8 @@ const defaultMockSettings: AppSettings = {
   defaultDownloadDir: "C:\\Users\\Demo\\Downloads\\JMComic Desk",
   imageFormat: "original",
   exportPdf: false,
+  pdfLayout: "standard",
+  exportEpub: false,
   exportZip: false,
   keepOriginals: true,
   namingPreset: "title",
@@ -193,6 +275,45 @@ function makeMockCover(title: string, albumId: string): string {
   return `data:image/svg+xml;base64,${utf8ToBase64(svg)}`;
 }
 
+const MOCK_READER_PALETTE = [
+  ["#1f2a36", "#2f4358", "#e8d9b5"],
+  ["#3a2420", "#5b352b", "#f1dfc4"],
+  ["#20302a", "#31493f", "#e6dcc2"],
+  ["#2c2540", "#443863", "#efe1c8"],
+];
+
+function makeMockPage(chapterTitle: string, pageIndex: number, pageTotal: number, chapterIndex = 0): string {
+  const [top, bottom, ink] = MOCK_READER_PALETTE[chapterIndex % MOCK_READER_PALETTE.length];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1080" viewBox="0 0 720 1080">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${top}"/><stop offset="1" stop-color="${bottom}"/></linearGradient></defs>
+<rect width="720" height="1080" fill="url(#g)"/>
+<circle cx="${pageIndex % 2 === 0 ? 540 : 180}" cy="${160 + (pageIndex % 3) * 60}" r="96" fill="${ink}" opacity="0.16"/>
+<rect x="48" y="48" width="624" height="984" fill="none" stroke="${ink}" stroke-opacity="0.4" stroke-width="2"/>
+<text x="72" y="116" font-family="Georgia, 'Songti SC', serif" font-size="24" letter-spacing="4" fill="${ink}" opacity="0.85">${chapterTitle}</text>
+<text x="72" y="560" font-family="Georgia, 'Songti SC', serif" font-size="150" font-weight="600" fill="${ink}" opacity="0.92">${String(pageIndex + 1).padStart(2, "0")}</text>
+<text x="72" y="630" font-family="'Segoe UI', sans-serif" font-size="24" fill="${ink}" opacity="0.7">第 ${pageIndex + 1} 页 / 共 ${pageTotal} 页</text>
+<path d="M72 760 C 220 690, 420 820, 648 720" fill="none" stroke="${ink}" stroke-opacity="0.5" stroke-width="3"/>
+<path d="M72 800 C 240 738, 440 860, 648 764" fill="none" stroke="${ink}" stroke-opacity="0.35" stroke-width="2"/>
+<text x="72" y="986" font-family="'Segoe UI', sans-serif" font-size="20" letter-spacing="3" fill="${ink}" opacity="0.6">JMCOMIC DESK · DEMO READER</text>
+</svg>`;
+  return `data:image/svg+xml;base64,${utf8ToBase64(svg)}`;
+}
+
+const MOCK_SEARCH_CATALOG: Array<{
+  id: string;
+  title: string;
+  author: string;
+  tags: string[];
+  category: string;
+}> = [
+  { id: "350234", title: "星海邮差", author: "林川", tags: ["科幻", "公路", "治愈"], category: "短篇" },
+  { id: "350235", title: "星海邮差 · 番外集", author: "林川", tags: ["科幻", "日常"], category: "短篇" },
+  { id: "422866", title: "夏日頌歌", author: "白川遥", tags: ["青春", "音乐"], category: "连载" },
+  { id: "310311", title: "潮汐车站", author: "森下明", tags: ["奇幻", "悬疑"], category: "连载" },
+  { id: "360188", title: "玻璃海来信", author: "叶澄", tags: ["治愈", "奇幻"], category: "短篇" },
+  { id: "371920", title: "无声邮局", author: "林川", tags: ["悬疑", "都市"], category: "连载" },
+];
+
 function emptyProgress(overrides: Partial<TaskProgress> = {}): TaskProgress {
   return {
     imagesDone: 0,
@@ -204,6 +325,7 @@ function emptyProgress(overrides: Partial<TaskProgress> = {}): TaskProgress {
     etaSec: null,
     currentChapter: null,
     currentImage: null,
+    skippedImages: 0,
     message: null,
     ...overrides,
   };
@@ -212,6 +334,7 @@ function emptyProgress(overrides: Partial<TaskProgress> = {}): TaskProgress {
 function sanitizeSettings(settings: AppSettings): AppSettings {
   return {
     ...settings,
+    pdfLayout: settings.pdfLayout === "seamless" ? "seamless" : "standard",
     imageConcurrency: clamp(settings.imageConcurrency, 1, 20),
     photoConcurrency: clamp(settings.photoConcurrency, 1, 8),
     proxyUrl: settings.proxyUrl.trim(),
@@ -222,6 +345,7 @@ function sanitizeSettings(settings: AppSettings): AppSettings {
 function sanitizeOptions(options: TaskOptions): TaskOptions {
   return {
     ...options,
+    pdfLayout: options.pdfLayout === "seamless" ? "seamless" : "standard",
     imageConcurrency: clamp(options.imageConcurrency, 1, 20),
     photoConcurrency: clamp(options.photoConcurrency, 1, 8),
     proxyUrl: options.proxyUrl.trim(),
@@ -245,7 +369,7 @@ class BrowserMock {
       protocol: 1,
       jmcomicVersion: "mock",
       pythonVersion: "mock",
-      capabilities: ["preview", "download", "cancel", "pdf", "zip"],
+      capabilities: ["preview", "search", "download", "cancel", "pdf", "epub", "zip", "library"],
       mock: true,
     },
     error: null,
@@ -255,9 +379,59 @@ class BrowserMock {
   private engineListeners = new Set<(status: EngineStatus) => void>();
   private runtimes = new Map<string, { cancelled: boolean }>();
   private taskCounter = 0;
+  private library: LibraryAlbum[] = [];
 
   constructor() {
     this.settings = this.loadSettings();
+    this.library = [this.makeDemoAlbum()];
+  }
+
+  private makeDemoAlbum(): LibraryAlbum {
+    const dir = `${this.defaultDownloadDir}\\[JM350234] 星海邮差`;
+    const chapters: LibraryChapter[] = CHAPTER_TITLES.slice(0, 4).map((title, index) => {
+      const pageCount = CHAPTER_PAGES[index] ?? 6;
+      const images = Array.from({ length: pageCount }, (_, page) =>
+        makeMockPage(`第${index + 1}话 ${title}`, page, pageCount, index),
+      );
+      return {
+        index: index + 1,
+        title: `第${index + 1}话 ${title}`,
+        dir: `${dir}\\${index + 1}-${title}`,
+        images,
+        pageCount,
+      };
+    });
+    const totalPages = chapters.reduce((sum, chapter) => sum + chapter.pageCount, 0);
+    return {
+      albumId: "350234",
+      title: "星海邮差",
+      dirs: [dir],
+      chapters,
+      exportFiles: [
+        { path: `${this.defaultDownloadDir}\\[JM350234]星海邮差.pdf`, kind: "pdf", sizeBytes: 8_400_000 },
+        { path: `${this.defaultDownloadDir}\\[JM350234]星海邮差.zip`, kind: "zip", sizeBytes: 6_900_000 },
+      ],
+      totalPages,
+      sizeBytes: 26_800_000,
+      coverPath: chapters[0]?.images[0] ?? null,
+      updatedAt: Date.now() - 3_600_000,
+    };
+  }
+
+  private makeMockChapters(albumId: string, titles: string[]): LibraryChapter[] {
+    return titles.map((title, index) => {
+      const pageCount = CHAPTER_PAGES[index % CHAPTER_PAGES.length] ?? 6;
+      const images = Array.from({ length: pageCount }, (_, page) =>
+        makeMockPage(title, page, pageCount, index),
+      );
+      return {
+        index: index + 1,
+        title,
+        dir: `${this.defaultDownloadDir}\\[JM${albumId}] 星海邮差\\${index + 1}-${title}`,
+        images,
+        pageCount,
+      };
+    });
   }
 
   private loadSettings(): AppSettings {
@@ -340,6 +514,152 @@ class BrowserMock {
       pubDate: "2026-11-02",
       updateDate: "2026-12-14",
     };
+  }
+
+  async searchAlbums(query: string, page = 1, mainTag: SearchMainTag = "site"): Promise<AlbumSearchResult> {
+    const needle = query.trim().toLowerCase();
+    if (!needle) {
+      throw makeError("INVALID_INPUT", "请输入要搜索的标题关键词。");
+    }
+    await delay(460);
+    this.pushLog(`[mock] search "${needle}" (page ${page})`);
+    const tagCode = SEARCH_TAG_CODES[mainTag] ?? 0;
+    const matches = MOCK_SEARCH_CATALOG.filter((item) => {
+      const inTitle = item.title.toLowerCase().includes(needle);
+      const inAuthor = item.author.toLowerCase().includes(needle);
+      const inTags = item.tags.some((tag) => tag.toLowerCase().includes(needle));
+      if (tagCode === 1) return inTitle;
+      if (tagCode === 2) return inAuthor;
+      if (tagCode === 3) return inTags;
+      return inTitle || inAuthor || inTags;
+    }).map((item) => ({
+      id: item.id,
+      title: item.title,
+      author: item.author,
+      tags: [...item.tags],
+      category: item.category,
+      coverDataUrl: makeMockCover(item.title, item.id),
+    }));
+    const pageSize = 4;
+    const safePage = Math.max(1, page);
+    const start = (safePage - 1) * pageSize;
+    return {
+      query,
+      page: safePage,
+      total: matches.length,
+      pageSize,
+      pageCount: Math.ceil(matches.length / pageSize),
+      items: matches.slice(start, start + pageSize),
+    };
+  }
+
+  async albumLocalStatus(downloadDir: string, albumId: string, _title: string): Promise<LocalAlbumStatus> {
+    await delay(80);
+    const base = downloadDir.trim().toLowerCase();
+    const album = this.library.find(
+      (item) =>
+        item.albumId === albumId &&
+        item.chapters.length > 0 &&
+        item.dirs.some((dir) => dir.toLowerCase().startsWith(base)),
+    );
+    if (!album) {
+      return { dirs: [], chapters: [], totalPages: 0 };
+    }
+    return {
+      dirs: [...album.dirs],
+      chapters: album.chapters.map((chapter) => ({
+        index: chapter.index,
+        title: chapter.title,
+        pageCount: chapter.pageCount,
+        dir: chapter.dir,
+      })),
+      totalPages: album.totalPages,
+    };
+  }
+
+  async libraryScan(): Promise<LibraryAlbum[]> {
+    await delay(160);
+    return clone(this.library);
+  }
+
+  async libraryDelete(payload: {
+    albumId: string;
+    dirs: string[];
+    exportFiles: string[];
+    deleteOriginals: boolean;
+    deleteExports: boolean;
+  }): Promise<LibraryDeleteResult> {
+    await delay(260);
+    const album = this.library.find((item) => item.albumId === payload.albumId);
+    const removed: string[] = [];
+    if (!album) {
+      throw makeError("NOT_FOUND", "未找到该作品。");
+    }
+    if (payload.deleteOriginals) {
+      for (const dir of payload.dirs) {
+        if (album.dirs.includes(dir)) removed.push(dir);
+      }
+      const exportSize = album.exportFiles.reduce((sum, file) => sum + file.sizeBytes, 0);
+      const originalsSize = Math.max(0, album.sizeBytes - exportSize);
+      album.dirs = album.dirs.filter((dir) => !removed.includes(dir));
+      album.chapters = [];
+      album.totalPages = 0;
+      album.coverPath = null;
+      album.sizeBytes = Math.max(0, album.sizeBytes - originalsSize);
+    }
+    if (payload.deleteExports) {
+      const wanted = new Set(payload.exportFiles);
+      let removedSize = 0;
+      for (const file of album.exportFiles) {
+        if (wanted.has(file.path)) {
+          removed.push(file.path);
+          removedSize += file.sizeBytes;
+        }
+      }
+      album.exportFiles = album.exportFiles.filter((file) => !wanted.has(file.path));
+      album.sizeBytes = Math.max(0, album.sizeBytes - removedSize);
+    }
+    const removedKeys = new Set(removed.map((item) => item.toLowerCase()));
+    this.library = this.library.filter(
+      (item) => item.albumId !== payload.albumId || item.chapters.length > 0 || item.exportFiles.length > 0,
+    );
+    this.tasks = this.tasks
+      .filter((task) => !(task.outputDir && removedKeys.has(task.outputDir.toLowerCase())))
+      .map((task) =>
+        task.albumId === payload.albumId
+          ? { ...task, exportFiles: task.exportFiles.filter((file) => !removedKeys.has(file.toLowerCase())) }
+          : task,
+      );
+    return { removed, failed: [], tasks: clone(this.tasks) };
+  }
+
+  async libraryArchiveChapters(archivePath: string): Promise<ArchiveChaptersResult> {
+    await delay(420);
+    const source = this.library.find((item) => item.chapters.length > 0);
+    const chapters = (source?.chapters ?? this.makeMockChapters("350234", ["潮汐车站", "玻璃海"])).map(
+      (chapter) => ({
+        title: chapter.title,
+        pages: chapter.images.map((path, index) => ({
+          path,
+          name: `${String(index + 1).padStart(5, "0")}.jpg`,
+        })),
+      }),
+    );
+    return {
+      archivePath,
+      kind: archivePath.toLowerCase().endsWith(".epub") ? "epub" : "zip",
+      cacheDir: "mock-cache",
+      chapters,
+    };
+  }
+
+  async openFile(path: string): Promise<void> {
+    await delay(80);
+    this.pushLog(`[mock] open file ${path}`);
+  }
+
+  async readImageFile(path: string): Promise<string> {
+    return path;
   }
 
   async saveSettings(settings: AppSettings): Promise<AppSettings> {
@@ -471,7 +791,7 @@ class BrowserMock {
         protocol: 1,
         jmcomicVersion: "mock",
         pythonVersion: "mock",
-        capabilities: ["preview", "download", "cancel", "pdf", "zip"],
+        capabilities: ["preview", "search", "download", "cancel", "pdf", "epub", "zip", "library"],
         mock: true,
       },
       error: null,
@@ -588,6 +908,7 @@ class BrowserMock {
           etaSec: done < totalImages && speed > 0.001 ? Math.round((totalImages - done) / speed) : 0,
           currentChapter: `第${chapter.index}话 ${chapter.title}`,
           currentImage: `${String(page).padStart(3, "0")}.jpg`,
+          skippedImages: 0,
           message: null,
         };
         task.updatedAt = now();
@@ -597,7 +918,7 @@ class BrowserMock {
     }
 
     const exportFiles: string[] = [];
-    if (task.options.exportPdf || task.options.exportZip) {
+    if (task.options.exportPdf || task.options.exportEpub || task.options.exportZip) {
       task.status = "exporting";
       task.progress = {
         ...task.progress,
@@ -606,6 +927,7 @@ class BrowserMock {
         etaSec: 0,
         currentChapter: null,
         currentImage: null,
+        skippedImages: 0,
         message: "正在导出 PDF / ZIP…",
       };
       task.updatedAt = now();
@@ -620,6 +942,9 @@ class BrowserMock {
     const baseName = `[JM${task.albumId}]${task.title}`;
     if (task.options.exportPdf) {
       exportFiles.push(`${task.options.downloadDir}\\${baseName}.pdf`);
+    }
+    if (task.options.exportEpub) {
+      exportFiles.push(`${task.options.downloadDir}\\${baseName}.epub`);
     }
     if (task.options.exportZip) {
       exportFiles.push(`${task.options.downloadDir}\\${baseName}.zip`);
@@ -644,8 +969,63 @@ class BrowserMock {
     task.finishedAt = now();
     task.updatedAt = now();
     this.emitTask(task);
+    this.recordMockLibrary(task, chapters, exportFiles);
     this.pushLog(`[mock] task ${task.albumId} completed: ${totalImages} images`);
     this.runtimes.delete(taskId);
+  }
+
+  private recordMockLibrary(
+    task: DownloadTask,
+    chapters: Array<{ id: string; index: number; title: string; pages: number }>,
+    exportFiles: string[],
+  ): void {
+    const outputDir = task.outputDir ?? `${task.options.downloadDir}\\${task.title}`;
+    const newChapters: LibraryChapter[] = chapters.map((chapter) => {
+      const images = Array.from({ length: chapter.pages }, (_, page) =>
+        makeMockPage(`第${chapter.index}话 ${chapter.title}`, page, chapter.pages, chapter.index - 1),
+      );
+      return {
+        index: chapter.index,
+        title: `第${chapter.index}话 ${chapter.title}`,
+        dir: `${outputDir}\\${chapter.index}-${chapter.title}`,
+        images,
+        pageCount: chapter.pages,
+      };
+    });
+    const newExports = exportFiles.map((path) => ({
+      path,
+      kind: path.split(".").pop() ?? "",
+      sizeBytes: 12_000_000,
+    }));
+    let album = this.library.find((item) => item.albumId === task.albumId);
+    if (!album) {
+      album = {
+        albumId: task.albumId,
+        title: task.title,
+        dirs: [],
+        chapters: [],
+        exportFiles: [],
+        totalPages: 0,
+        sizeBytes: 0,
+        coverPath: null,
+        updatedAt: now(),
+      };
+      this.library.unshift(album);
+    }
+    if (!album.dirs.includes(outputDir)) album.dirs.push(outputDir);
+    for (const chapter of newChapters) {
+      album.chapters = album.chapters.filter((item) => item.index !== chapter.index);
+      album.chapters.push(chapter);
+    }
+    album.chapters.sort((a, b) => a.index - b.index);
+    for (const file of newExports) {
+      album.exportFiles = album.exportFiles.filter((item) => item.path !== file.path);
+      album.exportFiles.push(file);
+    }
+    album.totalPages = album.chapters.reduce((sum, chapter) => sum + chapter.pageCount, 0);
+    album.sizeBytes = 12_000_000 * (album.chapters.length + album.exportFiles.length);
+    album.coverPath = album.chapters[0]?.images[0] ?? album.coverPath;
+    album.updatedAt = now();
   }
 }
 
