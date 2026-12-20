@@ -27,11 +27,15 @@ if (!bump || flags.has("--help")) {
 }
 
 function run(command, args, { capture = false } = {}) {
+  // On Windows only `npm` is a .cmd shim that needs a shell; git and node are
+  // real executables. Running them through cmd.exe would mangle arguments
+  // containing parentheses (e.g. the `chore(release): vX.Y.Z` commit message).
+  const needsShell = process.platform === "win32" && command === "npm";
   return execFileSync(command, args, {
     cwd: ROOT,
     encoding: "utf8",
     stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
-    shell: process.platform === "win32",
+    shell: needsShell,
   });
 }
 
