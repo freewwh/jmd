@@ -26,7 +26,7 @@ from .protocol import EmitFn, EngineError, friendly_error, parse_album_input
 
 logger = logging.getLogger("jm_engine.backend")
 
-ENGINE_VERSION = "0.1.0"
+ENGINE_VERSION = "0.1.1"
 
 
 def _image_mime(data: bytes) -> str:

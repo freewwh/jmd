@@ -1,6 +1,6 @@
 [package]
 name = "jmcomic-desk"
-version = "0.1.0"
+version = "0.1.1"
 description = "JMComic Desk - a calm desktop downloader for JMComic"
 authors = ["jmd"]
 license = "MIT"
