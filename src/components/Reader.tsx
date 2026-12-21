@@ -97,6 +97,7 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
   const [dims, setDims] = useState<Record<number, Dim>>({});
   const [zoom, setZoom] = useState(1);
   const [zoomNotice, setZoomNotice] = useState<number | null>(null);
+  const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
   const [restoring, setRestoring] = useState(
     settings.mode === "scroll" && initial.pageIndex > 0,
   );
@@ -113,6 +114,17 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
   zoomRef.current = zoom;
   const dragRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const suppressClickRef = useRef(false);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ distance: number; zoom: number } | null>(null);
+  const panRef = useRef<{
+    pointerId: number;
+    x: number;
+    y: number;
+    left: number;
+    top: number;
+    moved: boolean;
+  } | null>(null);
+  const scrollTapRef = useRef<{ x: number; y: number; time: number; id: number } | null>(null);
   const pendingScrollRef = useRef<number | null>(
     settings.mode === "scroll" && initial.pageIndex > 0 ? initial.pageIndex : null,
   );
@@ -148,6 +160,26 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
     window.clearTimeout(zoomTimerRef.current);
     zoomTimerRef.current = window.setTimeout(() => setZoomNotice(null), 900);
   }, []);
+
+  // Track the paged stage size so CSS `zoom` can scale a fixed-size spread
+  // (percentage-sized flex children do not grow under modern CSS zoom).
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const measure = () => {
+      const w = stage.clientWidth;
+      const h = stage.clientHeight;
+      setStageSize((previous) => (previous.w === w && previous.h === h ? previous : { w, h }));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [settings.mode]);
 
   const drawerOpen = drawer !== null;
   const bumpChrome = useCallback(() => {
@@ -509,16 +541,106 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
   const handleStagePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     if ((event.target as HTMLElement).closest("button")) return;
+    const stage = event.currentTarget;
+    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    try {
+      stage.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort; swipe still works without it.
+    }
+    if (pointersRef.current.size >= 2) {
+      // Second finger: switch from swipe / pan to pinch zoom.
+      dragRef.current = null;
+      panRef.current = null;
+      const points = Array.from(pointersRef.current.values());
+      const distance = Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
+      if (distance > 0) {
+        pinchRef.current = { distance, zoom: zoomRef.current };
+        suppressClickRef.current = true;
+      }
+      return;
+    }
     dragRef.current = { x: event.clientX, y: event.clientY, time: performance.now() };
+    const scrollable =
+      stage.scrollHeight > stage.clientHeight + 1 || stage.scrollWidth > stage.clientWidth + 1;
+    panRef.current = scrollable
+      ? {
+          pointerId: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          left: stage.scrollLeft,
+          top: stage.scrollTop,
+          moved: false,
+        }
+      : null;
+  };
+
+  const handleStagePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const tracked = pointersRef.current.get(event.pointerId);
+    if (!tracked) return;
+    tracked.x = event.clientX;
+    tracked.y = event.clientY;
+
+    const pinch = pinchRef.current;
+    if (pinch && pointersRef.current.size >= 2) {
+      const points = Array.from(pointersRef.current.values());
+      const distance = Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
+      if (distance > 0) applyZoom(pinch.zoom * (distance / pinch.distance));
+      suppressClickRef.current = true;
+      return;
+    }
+
+    const pan = panRef.current;
+    if (pan && pan.pointerId === event.pointerId) {
+      const dx = event.clientX - pan.x;
+      const dy = event.clientY - pan.y;
+      if (!pan.moved && Math.hypot(dx, dy) > 6) pan.moved = true;
+      if (pan.moved) {
+        // Zoomed-in / fit-width pages pan inside the stage instead of turning pages.
+        const stage = event.currentTarget;
+        stage.scrollLeft = pan.left - dx;
+        stage.scrollTop = pan.top - dy;
+        dragRef.current = null;
+      }
+    }
   };
 
   const handleStagePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(event.pointerId);
+    const stage = event.currentTarget;
+    try {
+      if (stage.hasPointerCapture(event.pointerId)) stage.releasePointerCapture(event.pointerId);
+    } catch {
+      // ignore
+    }
+    if (pinchRef.current) {
+      if (pointersRef.current.size < 2) pinchRef.current = null;
+      suppressClickRef.current = true;
+      dragRef.current = null;
+      panRef.current = null;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 80);
+      return;
+    }
+    const pan = panRef.current;
+    if (pan && pan.pointerId === event.pointerId) {
+      panRef.current = null;
+      if (pan.moved) {
+        dragRef.current = null;
+        return;
+      }
+    }
     const drag = dragRef.current;
     dragRef.current = null;
     if (!drag) return;
     const dx = event.clientX - drag.x;
     const dy = event.clientY - drag.y;
-    if (Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy) * 1.4 && performance.now() - drag.time < 700) {
+    if (
+      Math.abs(dx) > 64 &&
+      Math.abs(dx) > Math.abs(dy) * 1.4 &&
+      performance.now() - drag.time < 1200
+    ) {
       suppressClickRef.current = true;
       window.setTimeout(() => {
         suppressClickRef.current = false;
@@ -526,6 +648,34 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
       const forward = settings.direction === "rtl" ? dx > 0 : dx < 0;
       stepPage(forward ? 1 : -1);
     }
+  };
+
+  const handleStagePointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(event.pointerId);
+    if (pointersRef.current.size < 2) pinchRef.current = null;
+    if (panRef.current?.pointerId === event.pointerId) panRef.current = null;
+    dragRef.current = null;
+  };
+
+  /* --------------------------- scroll-mode tap to toggle chrome --------------------------- */
+
+  const handleScrollPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if ((event.target as HTMLElement).closest("button")) return;
+    scrollTapRef.current = {
+      x: event.clientX,
+      y: event.clientY,
+      time: performance.now(),
+      id: event.pointerId,
+    };
+  };
+
+  const handleScrollPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const tap = scrollTapRef.current;
+    scrollTapRef.current = null;
+    if (!tap || tap.id !== event.pointerId) return;
+    if (Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 10) return;
+    if (performance.now() - tap.time > 400) return;
+    toggleChrome();
   };
 
   const handleDims = useCallback((index: number, width: number, height: number) => {
@@ -692,6 +842,16 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
   const rightDelta: 1 | -1 = isRtl ? -1 : 1;
   const dimOpacity = Math.max(0, Math.min(1, (100 - settings.brightness) / 100));
 
+  const spreadStyle: CSSProperties = { zoom };
+  if (stageSize.w > 0 && stageSize.h > 0) {
+    if (settings.pageFit === "contain") {
+      spreadStyle.width = `${stageSize.w}px`;
+      spreadStyle.height = `${stageSize.h}px`;
+    } else if (settings.pageFit === "width") {
+      spreadStyle.width = `${stageSize.w}px`;
+    }
+  }
+
   return (
     <div
       ref={overlayRef}
@@ -704,7 +864,9 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
       aria-modal="true"
       aria-label={`阅读 ${state.title}`}
       tabIndex={-1}
-      onPointerMove={bumpChrome}
+      onPointerMove={(event) => {
+        if (event.pointerType !== "touch") bumpChrome();
+      }}
     >
       <header className={cx("reader-bar", !chromeVisible && "is-hidden")}>
         <div className="reader-bar-left">
@@ -779,7 +941,7 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
           </button>
           <button
             type="button"
-            className="reader-icon-btn"
+            className="reader-icon-btn reader-fullscreen-btn"
             onClick={toggleFullscreen}
             aria-label={isFullscreen ? "退出全屏" : "全屏"}
             title={isFullscreen ? "退出全屏（F）" : "全屏（F）"}
@@ -794,8 +956,10 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
           ref={scrollRef}
           className="reader-scroll"
           onScroll={handleScroll}
-          onPointerDown={() => {
-            if (!chromeVisible) bumpChrome();
+          onPointerDown={handleScrollPointerDown}
+          onPointerUp={handleScrollPointerUp}
+          onPointerCancel={() => {
+            scrollTapRef.current = null;
           }}
         >
           {pages.length === 0 ? (
@@ -835,8 +999,11 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
                 ) : (
                   <span className="reader-end-text">已读完最后一话</span>
                 )}
-                <span className="reader-end-hint">
+                <span className="reader-end-hint reader-end-hint-keyboard">
                   ← / → 切换章节 · 空格翻页 · C 目录 · G 页面 · S 设置 · F 全屏
+                </span>
+                <span className="reader-end-hint reader-end-hint-touch">
+                  轻点画面显示 / 隐藏工具栏 · 上下滑动连续阅读
                 </span>
               </div>
             </div>
@@ -852,14 +1019,16 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
           )}
           onClick={handleStageClick}
           onPointerDown={handleStagePointerDown}
+          onPointerMove={handleStagePointerMove}
           onPointerUp={handleStagePointerUp}
+          onPointerCancel={handleStagePointerCancel}
         >
           {pages.length === 0 ? (
             <div className="reader-empty">这一话没有可显示的图片。</div>
           ) : (
             <div
               className={cx("reader-spread", settings.mode === "double" && "is-double", isRtl && "is-rtl")}
-              style={{ zoom } as CSSProperties}
+              style={spreadStyle}
             >
               {currentSpreadPages.map((pageIndexValue) => (
                 <div key={`${chapterIndex}-${pageIndexValue}`} className="reader-stage-page">
@@ -1324,13 +1493,20 @@ function SettingsPanel({
               checked={settings.tapToTurn}
               onChange={(checked) => onChange({ tapToTurn: checked })}
               label="点击左右区域翻页"
-              description="关闭后点击画面只显示 / 隐藏工具栏，用滚轮、按钮或键盘翻页"
+              description={
+                isAndroid
+                  ? "关闭后点击画面只显示 / 隐藏工具栏，用滑动、底部进度条或章节按钮翻页"
+                  : "关闭后点击画面只显示 / 隐藏工具栏，用滚轮、按钮或键盘翻页"
+              }
             />
           ) : null}
         </section>
 
-        <p className="reader-settings-foot">
+        <p className="reader-settings-foot reader-settings-foot-keyboard">
           快捷键：← / → 翻页 · PageUp / PageDown 翻页 · [ / ] 切换章节 · C 目录 · G 页面 · F 全屏 · H 隐藏工具栏 · Esc 返回
+        </p>
+        <p className="reader-settings-foot reader-settings-foot-touch">
+          触控：左右滑动或点击两侧翻页 · 双指缩放 · 放大后拖动画面 · 轻点画面切换工具栏
         </p>
       </div>
     </aside>

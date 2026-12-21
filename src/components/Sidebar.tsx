@@ -14,14 +14,15 @@ import { cx } from "../lib/format";
 const NAV_ITEMS: Array<{
   key: PageKey;
   label: string;
+  short: string;
   hint: string;
   icon: typeof DownloadSimple;
 }> = [
-  { key: "desk", label: "下载台", hint: "解析与下载", icon: DownloadSimple },
-  { key: "library", label: "书架", hint: "阅读与清理", icon: Books },
-  { key: "queue", label: "任务队列", hint: "进度与历史", icon: ListChecks },
-  { key: "settings", label: "设置", hint: "引擎与偏好", icon: SlidersHorizontal },
-  { key: "logs", label: "运行日志", hint: "诊断信息", icon: Terminal },
+  { key: "desk", label: "下载台", short: "下载", hint: "解析与下载", icon: DownloadSimple },
+  { key: "library", label: "书架", short: "书架", hint: "阅读与清理", icon: Books },
+  { key: "queue", label: "任务队列", short: "队列", hint: "进度与历史", icon: ListChecks },
+  { key: "settings", label: "设置", short: "设置", hint: "引擎与偏好", icon: SlidersHorizontal },
+  { key: "logs", label: "运行日志", short: "日志", hint: "诊断信息", icon: Terminal },
 ];
 
 export function Sidebar({
@@ -95,7 +96,8 @@ export function Sidebar({
                 <Icon size={20} weight="regular" />
               </span>
               <span className="nav-copy">
-                <span className="nav-label">{item.label}</span>
+                <span className="nav-label nav-label-full">{item.label}</span>
+                <span className="nav-label nav-label-short">{item.short}</span>
                 <span className="nav-hint">{item.hint}</span>
               </span>
               {item.key === "queue" && activeCount + queuedCount > 0 ? (

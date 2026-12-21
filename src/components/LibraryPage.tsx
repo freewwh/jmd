@@ -73,6 +73,7 @@ export function LibraryPage({
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   const [openingId, setOpeningId] = useState<string | null>(null);
+  const [exportingId, setExportingId] = useState<string | null>(null);
   const [readerState, setReaderState] = useState<ReaderState | null>(null);
   const [deleting, setDeleting] = useState<LibraryAlbum | null>(null);
   const [progressMap, setProgressMap] = useState<Record<string, AlbumProgress>>(() => listAlbumProgress());
@@ -220,6 +221,27 @@ export function LibraryPage({
       await api.shareFile(target.path, `分享《${album.title}》`);
     } catch (err) {
       onToast("error", "无法分享文件", errorMessage(err));
+    }
+  };
+
+  const handleExport = async (album: LibraryAlbum) => {
+    const target =
+      album.exportFiles.find((file) => file.kind === "pdf") ??
+      album.exportFiles.find((file) => file.kind === "epub") ??
+      album.exportFiles.find((file) => file.kind === "zip") ??
+      null;
+    if (!target) {
+      onToast("info", "没有可导出的导出文件", "可重新下载并勾选 PDF / EPUB / ZIP 导出。");
+      return;
+    }
+    setExportingId(album.albumId);
+    try {
+      const savedPath = await api.exportToDownloads(target.path);
+      onToast("success", "已导出到系统下载目录", savedPath);
+    } catch (err) {
+      onToast("error", "无法导出文件", errorMessage(err));
+    } finally {
+      setExportingId(null);
     }
   };
 
@@ -490,14 +512,28 @@ export function LibraryPage({
                         ) : null}
                         <span className="library-actions-spacer" />
                         {isAndroid ? (
-                          <IconButton
-                            label="分享导出文件"
-                            size="sm"
-                            onClick={() => void handleShare(album)}
-                            disabled={album.exportFiles.length === 0}
-                          >
-                            <ShareNetwork size={17} />
-                          </IconButton>
+                          <>
+                            <IconButton
+                              label="导出到系统下载目录"
+                              size="sm"
+                              onClick={() => void handleExport(album)}
+                              disabled={album.exportFiles.length === 0 || exportingId === album.albumId}
+                            >
+                              {exportingId === album.albumId ? (
+                                <CircleNotch size={17} className="icon spin" />
+                              ) : (
+                                <DownloadSimple size={17} />
+                              )}
+                            </IconButton>
+                            <IconButton
+                              label="分享导出文件"
+                              size="sm"
+                              onClick={() => void handleShare(album)}
+                              disabled={album.exportFiles.length === 0}
+                            >
+                              <ShareNetwork size={17} />
+                            </IconButton>
+                          </>
                         ) : (
                           <IconButton
                             label="打开文件夹"
