@@ -205,25 +205,32 @@ def _convert_with_fallback(sources: Sequence[str | bytes], **kwargs: Any) -> byt
 
 
 def add_pdf_outline(pdf_bytes: bytes, entries: Sequence[tuple[str, int]]) -> bytes:
-    """Add one bookmark per chapter; ``entries`` holds ``(title, page_index)``."""
+    """Add one bookmark per chapter; ``entries`` holds ``(title, page_index)``.
+
+    Uses pypdf's incremental writer so the original PDF stream stays byte for
+    byte intact and only a small update section (objects + xref + startxref)
+    is appended.  pypdf is pure Python, so the same code runs on desktop and
+    inside the Android Chaquopy runtime.
+    """
     usable = [(title, index) for title, index in entries if title and index >= 0]
     if not usable:
         return pdf_bytes
-    import pikepdf
+    from pypdf import PdfReader, PdfWriter
 
-    with pikepdf.open(io.BytesIO(pdf_bytes)) as pdf:
-        page_count = len(pdf.pages)
-        with pdf.open_outline() as outline:
-            for title, page_index in usable:
-                if page_index >= page_count:
-                    continue
-                destination = pikepdf.Destination(
-                    pdf.pages[page_index].obj, pikepdf.PageLocation.Fit
-                )
-                outline.root.append(pikepdf.OutlineItem(title, destination))
-        buffer = io.BytesIO()
-        pdf.save(buffer)
-        return buffer.getvalue()
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    page_count = len(reader.pages)
+    writer = PdfWriter(io.BytesIO(pdf_bytes), incremental=True)
+    added = False
+    for title, page_index in usable:
+        if page_index >= page_count:
+            continue
+        writer.add_outline_item(title=str(title), page_number=page_index)
+        added = True
+    if not added:
+        return pdf_bytes
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
 
 
 def convert_groups_to_pdf(

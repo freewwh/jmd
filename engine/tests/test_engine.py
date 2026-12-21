@@ -331,7 +331,11 @@ class PdfExportTests(unittest.TestCase):
         result = []
         with pdf.open_outline() as outline:
             for item in outline.root:
-                target = item.destination[0]
+                destination = item.destination
+                if destination is None and item.action is not None:
+                    # pypdf writes bookmarks as /A GoTo actions (/D array).
+                    destination = item.action.get("/D")
+                target = destination[0]
                 page_index = next(
                     index
                     for index, page in enumerate(pdf.pages)
@@ -440,6 +444,35 @@ class PdfExportTests(unittest.TestCase):
             seamless = convert_groups_to_pdf(groups, layout="seamless")
             with pikepdf.open(io.BytesIO(seamless)) as pdf:
                 self.assertEqual(self._outline(pdf), [("第1话 起点", 0), ("第2话 终点", 2)])
+
+            # The pure-Python pypdf reader (used on Android) sees the same bookmarks.
+            from pypdf import PdfReader
+
+            reader = PdfReader(io.BytesIO(seamless))
+            self.assertEqual(
+                [(item.title, reader.get_destination_page_number(item)) for item in reader.outline],
+                [("第1话 起点", 0), ("第2话 终点", 2)],
+            )
+
+    def test_pdf_outline_is_appended_incrementally(self):
+        import img2pdf
+        from pypdf import PdfReader
+
+        from jm_engine.pdf_export import add_pdf_outline
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            paths = self._make_images(os.path.join(tmp, "a"), 2)
+            base = img2pdf.convert(paths)
+            updated = add_pdf_outline(base, [("第1话", 0)])
+            # Original stream is preserved verbatim; only an update section is appended.
+            self.assertTrue(updated.startswith(base))
+            self.assertLess(len(updated) - len(base), 4096)
+            reader = PdfReader(io.BytesIO(updated))
+            self.assertEqual(len(reader.pages), 2)
+            self.assertEqual(
+                [(item.title, reader.get_destination_page_number(item)) for item in reader.outline],
+                [("第1话", 0)],
+            )
 
     def test_unreadable_images_are_skipped(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -843,6 +876,18 @@ class LoopbackBridgeTests(unittest.TestCase):
             self.assertFalse(jm_bridge.stop_server())
         finally:
             jm_bridge.stop_server()
+
+
+class AndroidWebpTests(unittest.TestCase):
+    def test_install_is_noop_on_desktop(self):
+        from PIL import Image
+
+        from jm_engine import android_webp
+
+        self.assertFalse(android_webp.install())
+        self.assertFalse(getattr(Image, "_jm_android_webp_patched", False))
+        self.assertTrue(android_webp._is_webp_header(b"RIFF\x00\x00\x00\x00WEBPVP8 "))
+        self.assertFalse(android_webp._is_webp_header(b"\xff\xd8\xff\xe0dummy-jpeg"))
 
 
 class MergeExportTests(unittest.TestCase):

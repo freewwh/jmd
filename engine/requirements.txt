@@ -1,2 +1,5 @@
 jmcomic==2.7.16
 img2pdf==0.6.3
+pypdf==7.4.2
+# Desktop-only test cross-check for exported PDFs; the runtime uses pure-Python pypdf.
+pikepdf==10.18.5
