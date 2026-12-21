@@ -9,14 +9,15 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStderr, ChildStdout, Command};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
 use crate::models::{ApiError, EngineHealth, EngineStatus};
 use crate::state::AppState;
 
 const MAX_LOG_LINES: usize = 500;
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone)]
@@ -31,6 +32,11 @@ enum EngineLaunch {
     Packaged {
         program: PathBuf,
         cwd: PathBuf,
+        mock: bool,
+    },
+    /// Android: the engine runs in-process through Chaquopy and is reached
+    /// over a loopback TCP socket.
+    Loopback {
         mock: bool,
     },
 }
@@ -55,14 +61,82 @@ impl EngineLaunch {
                 cwd,
                 mock,
             } => format!("{} (cwd={}, mock={})", program.display(), cwd.display(), mock),
+            EngineLaunch::Loopback { mock } => format!("embedded loopback bridge (mock={mock})"),
+        }
+    }
+
+    fn mock(&self) -> bool {
+        match self {
+            EngineLaunch::DevPython { mock, .. }
+            | EngineLaunch::Packaged { mock, .. }
+            | EngineLaunch::Loopback { mock } => *mock,
         }
     }
 }
 
+enum EngineProcessKind {
+    Child { child: Child, stdin: ChildStdin },
+    #[cfg(target_os = "android")]
+    Loopback {
+        writer: tokio::net::tcp::OwnedWriteHalf,
+    },
+}
+
 struct EngineProcess {
-    child: Child,
-    stdin: ChildStdin,
+    kind: EngineProcessKind,
     generation: u64,
+}
+
+impl EngineProcess {
+    fn is_loopback(&self) -> bool {
+        match &self.kind {
+            EngineProcessKind::Child { .. } => false,
+            #[cfg(target_os = "android")]
+            EngineProcessKind::Loopback { .. } => true,
+        }
+    }
+
+    fn is_alive(&mut self) -> bool {
+        match &mut self.kind {
+            EngineProcessKind::Child { child, .. } => matches!(child.try_wait(), Ok(None)),
+            #[cfg(target_os = "android")]
+            EngineProcessKind::Loopback { .. } => true,
+        }
+    }
+
+    async fn write_line(&mut self, line: &[u8]) -> std::io::Result<()> {
+        match &mut self.kind {
+            EngineProcessKind::Child { stdin, .. } => {
+                stdin.write_all(line).await?;
+                stdin.flush().await
+            }
+            #[cfg(target_os = "android")]
+            EngineProcessKind::Loopback { writer } => {
+                writer.write_all(line).await?;
+                writer.flush().await
+            }
+        }
+    }
+
+    fn kill(&mut self) {
+        match &mut self.kind {
+            EngineProcessKind::Child { child, .. } => {
+                let _ = child.start_kill();
+            }
+            #[cfg(target_os = "android")]
+            EngineProcessKind::Loopback { .. } => {}
+        }
+    }
+
+    fn reap_status(&mut self) -> Option<String> {
+        match &mut self.kind {
+            EngineProcessKind::Child { child, .. } => {
+                child.try_wait().ok().flatten().map(|value| value.to_string())
+            }
+            #[cfg(target_os = "android")]
+            EngineProcessKind::Loopback { .. } => None,
+        }
+    }
 }
 
 pub struct RpcReply {
@@ -159,16 +233,98 @@ impl EngineManager {
         // Clean up a dead process if one is still registered.
         {
             let mut process = self.process.lock().await;
-            if let Some(existing) = process.as_mut() {
-                if existing.child.try_wait().ok().flatten().is_some() {
-                    *process = None;
-                }
+            let alive = process.as_mut().map(|item| item.is_alive());
+            if alive == Some(false) {
+                *process = None;
             }
         }
 
         self.push_log(format!("[engine] starting {}", self.launch.describe()));
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
 
+        match &self.launch {
+            EngineLaunch::DevPython { .. } | EngineLaunch::Packaged { .. } => {
+                let (process, stdout, stderr) = self.spawn_sidecar(generation)?;
+                {
+                    let mut slot = self.process.lock().await;
+                    *slot = Some(process);
+                }
+                let stdout_manager = Arc::clone(&self);
+                let stdout_state = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    stdout_manager
+                        .read_protocol(stdout, generation, stdout_state)
+                        .await;
+                });
+                let stderr_manager = Arc::clone(&self);
+                tauri::async_runtime::spawn(async move {
+                    stderr_manager.read_stderr(stderr).await;
+                });
+            }
+            EngineLaunch::Loopback { .. } => {
+                #[cfg(target_os = "android")]
+                {
+                    let (process, reader) = self.connect_loopback(generation).await?;
+                    {
+                        let mut slot = self.process.lock().await;
+                        *slot = Some(process);
+                    }
+                    let reader_manager = Arc::clone(&self);
+                    let reader_state = state.clone();
+                    tauri::async_runtime::spawn(async move {
+                        reader_manager
+                            .read_protocol(reader, generation, reader_state)
+                            .await;
+                    });
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    let error = ApiError::new(
+                        "ENGINE_UNAVAILABLE",
+                        "当前平台不支持内嵌回环引擎。",
+                    );
+                    self.push_log(format!("[engine] {}", error));
+                    return Err(error);
+                }
+            }
+        }
+
+        let health_result = self
+            .request("engine.health", json!({}), Duration::from_secs(25))
+            .await;
+        match health_result {
+            Ok(value) => {
+                let health: EngineHealth = serde_json::from_value(value).map_err(|err| {
+                    ApiError::internal("下载引擎返回了无法识别的健康检查结果。")
+                        .with_detail(err.to_string())
+                })?;
+                if let Ok(mut guard) = self.health.lock() {
+                    *guard = Some(health.clone());
+                }
+                let status = EngineStatus {
+                    ready: true,
+                    health: Some(health.clone()),
+                    error: None,
+                };
+                self.emit_status(&status);
+                self.push_log(format!(
+                    "[engine] ready: {} {} / jmcomic {}",
+                    health.name, health.version, health.jmcomic_version
+                ));
+                Ok(health)
+            }
+            Err(error) => {
+                self.push_log(format!("[engine] health check failed: {error}"));
+                self.stop_process().await;
+                Err(error)
+            }
+        }
+    }
+
+    fn spawn_sidecar(
+        &self,
+        generation: u64,
+    ) -> Result<(EngineProcess, ChildStdout, ChildStderr), ApiError> {
         let mut command = match &self.launch {
             EngineLaunch::DevPython {
                 program,
@@ -205,6 +361,9 @@ impl EngineManager {
                 cmd.current_dir(cwd);
                 cmd
             }
+            EngineLaunch::Loopback { .. } => {
+                return Err(ApiError::internal("桌面引擎启动参数不可用。"));
+            }
         };
 
         command
@@ -215,10 +374,7 @@ impl EngineManager {
             .env("PYTHONUTF8", "1")
             .env("PYTHONIOENCODING", "utf-8")
             .env("PYTHONUNBUFFERED", "1");
-        if matches!(
-            &self.launch,
-            EngineLaunch::DevPython { mock: true, .. } | EngineLaunch::Packaged { mock: true, .. }
-        ) {
+        if self.launch.mock() {
             command.env("JM_ENGINE_MOCK", "1");
         }
         #[cfg(windows)]
@@ -236,80 +392,99 @@ impl EngineManager {
             api_error
         })?;
 
-        let stdin = child.stdin.take().ok_or_else(|| {
-            ApiError::internal("下载引擎标准输入不可用。")
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            ApiError::internal("下载引擎标准输出不可用。")
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            ApiError::internal("下载引擎错误输出不可用。")
-        })?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| ApiError::internal("下载引擎标准输入不可用。"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| ApiError::internal("下载引擎标准输出不可用。"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| ApiError::internal("下载引擎错误输出不可用。"))?;
 
-        {
-            let mut process = self.process.lock().await;
-            *process = Some(EngineProcess {
-                child,
-                stdin,
+        Ok((
+            EngineProcess {
+                kind: EngineProcessKind::Child { child, stdin },
                 generation,
-            });
-        }
+            },
+            stdout,
+            stderr,
+        ))
+    }
 
-        let stdout_manager = Arc::clone(&self);
-        let stdout_state = state.clone();
-        tauri::async_runtime::spawn(async move {
-            stdout_manager
-                .read_stdout(stdout, generation, stdout_state)
-                .await;
-        });
+    #[cfg(target_os = "android")]
+    async fn connect_loopback(
+        &self,
+        generation: u64,
+    ) -> Result<(EngineProcess, tokio::net::tcp::OwnedReadHalf), ApiError> {
+        use tokio::net::TcpStream;
 
-        let stderr_manager = Arc::clone(&self);
-        tauri::async_runtime::spawn(async move {
-            stderr_manager.read_stderr(stderr).await;
-        });
+        let token = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let port = crate::mobile::start_engine(&self.app, token.clone(), self.launch.mock())
+            .await
+            .map_err(|detail| {
+                let error = ApiError::new(
+                    "ENGINE_START_FAILED",
+                    "无法启动内嵌下载引擎，请检查应用是否完整安装。",
+                )
+                .with_detail(detail);
+                self.push_log(format!("[engine] {}", error));
+                error
+            })?;
+        self.push_log(format!(
+            "[engine] embedded bridge listening on 127.0.0.1:{port}"
+        ));
 
-        let health_result = self
-            .request("engine.health", json!({}), Duration::from_secs(25))
-            .await;
-        match health_result {
-            Ok(value) => {
-                let health: EngineHealth = serde_json::from_value(value).map_err(|err| {
-                    ApiError::internal("下载引擎返回了无法识别的健康检查结果。")
-                        .with_detail(err.to_string())
-                })?;
-                if let Ok(mut guard) = self.health.lock() {
-                    *guard = Some(health.clone());
-                }
-                let status = EngineStatus {
-                    ready: true,
-                    health: Some(health.clone()),
-                    error: None,
-                };
-                self.emit_status(&status);
-                self.push_log(format!(
-                    "[engine] ready: {} {} / jmcomic {}",
-                    health.name, health.version, health.jmcomic_version
-                ));
-                Ok(health)
-            }
-            Err(error) => {
-                self.push_log(format!("[engine] health check failed: {error}"));
-                self.stop_process().await;
-                Err(error)
-            }
-        }
+        let stream = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .map_err(|err| {
+                ApiError::new("ENGINE_START_FAILED", "无法连接内嵌下载引擎。")
+                    .with_detail(format!("127.0.0.1:{port}: {err}"))
+            })?;
+        let (read_half, mut write_half) = stream.into_split();
+        let handshake = format!("{token}\n");
+        write_half
+            .write_all(handshake.as_bytes())
+            .await
+            .and_then(|_| Ok(()))
+            .map_err(|err| {
+                ApiError::new("ENGINE_START_FAILED", "无法向内嵌下载引擎发送握手。")
+                    .with_detail(err.to_string())
+            })?;
+        write_half.flush().await.map_err(|err| {
+            ApiError::new("ENGINE_START_FAILED", "无法向内嵌下载引擎发送握手。")
+                .with_detail(err.to_string())
+        })?;
+
+        Ok((
+            EngineProcess {
+                kind: EngineProcessKind::Loopback {
+                    writer: write_half,
+                },
+                generation,
+            },
+            read_half,
+        ))
     }
 
     async fn alive_health(&self) -> Option<EngineHealth> {
         let health = self.health.lock().ok().and_then(|guard| guard.clone())?;
         let mut process = self.process.lock().await;
-        let existing = process.as_mut()?;
-        match existing.child.try_wait() {
-            Ok(None) => Some(health),
-            _ => {
+        let alive = process.as_mut().map(|item| item.is_alive());
+        match alive {
+            Some(true) => Some(health),
+            Some(false) => {
                 *process = None;
                 None
             }
+            None => None,
         }
     }
 
@@ -334,14 +509,7 @@ impl EngineManager {
         let write_result = {
             let mut process = self.process.lock().await;
             match process.as_mut() {
-                Some(process) => {
-                    let stdin = &mut process.stdin;
-                    async {
-                        stdin.write_all(&line).await?;
-                        stdin.flush().await
-                    }
-                    .await
-                }
+                Some(process) => process.write_line(&line).await,
                 None => {
                     drop(process);
                     self.pending.lock().unwrap().remove(&id);
@@ -379,13 +547,15 @@ impl EngineManager {
         }
     }
 
-    async fn read_stdout(
+    async fn read_protocol<R>(
         self: Arc<Self>,
-        stdout: ChildStdout,
+        reader: R,
         generation: u64,
         state: Weak<AppState>,
-    ) {
-        let mut lines = BufReader::new(stdout).lines();
+    ) where
+        R: AsyncRead + Unpin,
+    {
+        let mut lines = BufReader::new(reader).lines();
         loop {
             match lines.next_line().await {
                 Ok(Some(line)) => {
@@ -469,22 +639,35 @@ impl EngineManager {
                 .map(|item| item.generation == generation)
                 .unwrap_or(false);
             if is_current {
-                process.take().map(|mut item| item.child.try_wait().ok().flatten())
+                process
+                    .take()
+                    .map(|mut item| (item.reap_status(), item.is_loopback()))
             } else {
                 None
             }
         };
 
-        let Some(status) = exited else {
+        let Some((status, loopback)) = exited else {
             return;
         };
 
-        self.push_log(format!(
-            "[engine] process exited: {}",
-            status
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_string())
-        ));
+        if loopback {
+            self.push_log("[engine] embedded bridge connection closed");
+            #[cfg(target_os = "android")]
+            {
+                let app = self.app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = crate::mobile::stop_engine(&app).await {
+                        eprintln!("[engine] failed to stop embedded bridge: {err}");
+                    }
+                });
+            }
+        } else {
+            self.push_log(format!(
+                "[engine] process exited: {}",
+                status.unwrap_or_else(|| "unknown".to_string())
+            ));
+        }
         if let Ok(mut guard) = self.health.lock() {
             *guard = None;
         }
@@ -517,10 +700,21 @@ impl EngineManager {
 
     async fn stop_process(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
-        {
+        let was_loopback = {
             let mut process = self.process.lock().await;
             if let Some(mut item) = process.take() {
-                let _ = item.child.start_kill();
+                item.kill();
+                item.is_loopback()
+            } else {
+                false
+            }
+        };
+        if was_loopback {
+            #[cfg(target_os = "android")]
+            {
+                if let Err(err) = crate::mobile::stop_engine(&self.app).await {
+                    self.push_log(format!("[engine] failed to stop embedded bridge: {err}"));
+                }
             }
         }
         if let Ok(mut guard) = self.health.lock() {
@@ -543,7 +737,12 @@ impl EngineManager {
 }
 
 fn resolve_launch(app: &AppHandle, mock: bool) -> EngineLaunch {
-    #[cfg(debug_assertions)]
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        EngineLaunch::Loopback { mock }
+    }
+    #[cfg(all(not(target_os = "android"), debug_assertions))]
     {
         let _ = app;
         let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -567,7 +766,7 @@ fn resolve_launch(app: &AppHandle, mock: bool) -> EngineLaunch {
             mock,
         }
     }
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(not(target_os = "android"), not(debug_assertions)))]
     {
         use tauri::Manager;
         let resource_dir = app

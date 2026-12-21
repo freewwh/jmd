@@ -5,7 +5,14 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("rust")
+    id("com.chaquo.python")
 }
+
+// Chaquopy 17 only ships 64-bit CPython 3.13 runtimes. Mirror the ABIs Tauri
+// is building for when they are 64-bit, otherwise keep both supported ABIs.
+val pythonAbis: List<String> = ((findProperty("abiList") as? String)?.split(',') ?: listOf("arm64-v8a", "x86_64"))
+    .filter { it == "arm64-v8a" || it == "x86_64" }
+    .ifEmpty { listOf("arm64-v8a", "x86_64") }
 
 val tauriProperties = Properties().apply {
     val propFile = file("tauri.properties")
@@ -24,6 +31,9 @@ android {
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        ndk {
+            abiFilters += pythonAbis
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -78,6 +88,62 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
+}
+
+// Mirror the engine's Python sources into the Chaquopy source set at build
+// time so `engine/jm_bridge.py` + `engine/jm_engine/` stay the single source
+// of truth (no duplicated copy inside the Android project).
+val syncEnginePython by tasks.registering(Sync::class) {
+    from(rootProject.projectDir.resolve("../../../engine")) {
+        include("jm_bridge.py")
+        include("jm_engine/**/*.py")
+        exclude("**/__pycache__/**")
+    }
+    into(layout.buildDirectory.dir("python-src"))
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.13"
+        pip {
+            // Every runtime dependency is listed explicitly (including
+            // transitive ones) so --no-deps can be applied globally: curl_cffi
+            // declares cffi>=2.1.1, while the Chaquopy index provides the
+            // Android-compatible cffi 1.17.1. The chaquopy-* packages are the
+            // shared libraries that Chaquopy's native wheels (pillow, lxml,
+            // pyyaml, cffi) link against.
+            options("--no-deps")
+            install("pillow==11.0.0")
+            install("pycryptodome==3.21.0")
+            install("pyyaml==6.0.3")
+            install("lxml==5.3.0")
+            install("cffi==1.17.1")
+            install("pycparser")
+            install("psutil")
+            install("certifi")
+            install("img2pdf==0.6.3")
+            install("pypdf==7.4.2")
+            install("curl_cffi==0.17.1")
+            install("jmcomic==2.7.16")
+            install("chaquopy-libffi==3.3")
+            install("chaquopy-libxml2==2.9.8")
+            install("chaquopy-libxslt==1.1.32")
+            install("chaquopy-freetype==2.9.1")
+            install("chaquopy-libjpeg==1.5.3")
+            install("chaquopy-libyaml==0.2.5")
+        }
+    }
+    sourceSets {
+        getByName("main") {
+            srcDir(layout.buildDirectory.dir("python-src"))
+        }
+    }
+}
+
+tasks.configureEach {
+    if (name.contains("Python") && (name.startsWith("generate") || name.startsWith("merge"))) {
+        dependsOn(syncEnginePython)
+    }
 }
 
 apply(from = file("tauri.build.gradle.kts"))

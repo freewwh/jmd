@@ -1,6 +1,8 @@
 mod commands;
 mod engine;
 mod library;
+#[cfg(target_os = "android")]
+mod mobile;
 mod models;
 mod state;
 
@@ -33,9 +35,12 @@ fn configure_portable_webview() {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     configure_portable_webview();
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_dialog::init());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(mobile::init());
+    let app = builder
         .setup(|app| {
             let state = AppState::new(app.handle().clone());
             app.manage(state);
