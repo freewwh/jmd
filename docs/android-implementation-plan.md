@@ -157,4 +157,17 @@ Android APK（单个应用进程）
     - 删除“仅原图”后书架变为“仅导出”并保留 EPUB/PDF/ZIP；此时点击阅读分别走 `library_archive_chapters` → `extract_archive_pages`，ZIP 与 EPUB 均能解压到应用 cache `reader/<hash>` 并在阅读器显示（顶栏来源分别为 `ZIP 解压阅读` / `EPUB 解压阅读`，1/25 页，图片经 asset 协议加载）。
   - 已知问题（留待后续阶段）：① 安卓上“打开 PDF/打开文件夹”经 `tauri_plugin_opener` 打开应用私有文件失败，UI 有错误提示，需 P4/P5 的 FileProvider + `ACTION_VIEW`；② 阅读器顶栏位于透明状态栏下方，物理触摸点被系统状态栏区域拦截（CDP/桌面正常），需 P6 做 safe-area/沉浸式适配；③ 退出应用时 `stopEngine` 偶发 `Null pointer in call_method obj argument`（Chaquopy 关闭期 `getModule` 返回空），仅日志报错不影响退出，P4 改 Kotlin 插件时加空值保护。
   - 注：P3 未改动 `state.rs` 的默认下载目录（当前验证用的下载目录由前端设置选择应用专属外部目录 `Android/data/com.jmcomic.desktop/files/Download/JMComic Desk`），默认目录适配按计划在 P5 处理。
-- [ ] 开始 P4：Kotlin 原生插件（前台服务/通知/权限/WakeLock、FileProvider 打开与分享、MediaStore 导出、返回键/沉浸式/常亮），同时处理 P3 记录的 ③ 退出空值保护
+- [x] P4：Kotlin 原生插件与前端接入
+  - 实现：新增 `DownloadService`（`dataSync` 前台服务，渠道 `downloads`，`NotificationCompat` 进度通知，`PARTIAL_WAKE_LOCK` 6h 上限、服务销毁释放，点击通知回到 `MainActivity`）与 `PlatformPlugin`（`syncDownload` / `openFile` / `shareFile` / `exportToDownloads` / `setKeepScreenOn` / `setImmersive`）；`MainActivity` 增加返回键回调（经 WebView 调 `window.__jmHandleBack()`，未处理则 `moveTaskToBack(true)`）与 Android 13+ `POST_NOTIFICATIONS` 运行时申请；`file_paths.xml` 收紧为 `external-files-path`/`files-path`/`cache-path`；Manifest 声明 FGS/通知/唤醒锁/网络权限与 `DownloadService`（`foregroundServiceType="dataSync"`）；`EngineBridgePlugin.stopEngine` 加 `getModule` 空值保护。
+  - Rust：`mobile.rs` 新增 `platform-bridge` 插件与调用封装；`state.rs::emit_task` 按当前任务快照同步通知（仅进度变化 600ms 节流，阶段切换/停止立即发送；下载阶段显示 `已下载 x/y 张 · z%` 确定进度，导出/解析为不确定进度；队列中或活动任务存在时保持服务，否则停止并移除通知）；`commands.rs` 新增 `share_file` / `export_to_downloads` / `set_keep_screen_on` / `set_immersive`，`open_file` 在 Android 走 FileProvider `ACTION_VIEW`（桌面逻辑不变）。
+  - 前端：新增 `src/lib/platform.ts`（`isAndroid` + 返回键处理器栈，LIFO）；App 返回键逻辑（公告不可关闭则吞掉、非下载台页面回到下载台、否则交由原生退到后台）；`LibraryPage` 删除弹层返回关闭、Android 卡片“打开文件夹”替换为“分享导出文件”（优先 PDF → EPUB → ZIP，`ACTION_SEND` + `FileProvider`）；`Reader` 打开时保持屏幕常亮、全屏按钮在 Android 走原生沉浸模式、返回键依次关闭抽屉/退出沉浸/关闭阅读器。
+  - 设备验证（模拟器 arm64 debug APK `D:/Android/downloads/jmd-p4-arm64.apk`，`cargo check` 桌面 + `aarch64-linux-android`、`npm run typecheck` 通过）：
+    - 首次启动弹出通知权限系统对话框，允许后 `POST_NOTIFICATIONS: granted=true`；
+    - 下载任务开始后立即 Home + 熄屏：`DownloadService` `isForeground=true types=0x1`，WakeLock `JMComicDesk:Download` 持有，约 1 分钟完成 25 张图片并释放 WakeLock、停止服务、移除通知；
+    - 通知进度实测：`正在启动下载引擎…`（不确定进度）→ `已下载 0/25 张 · 0%` → `1/25 4%` → `8/25 32%` → … → `21/25 84%` → 完成后通知消失；导出阶段显示 `正在导出 PDF…`；
+    - 分享：书架卡片点击分享图标弹出系统分享面板（`ChooserActivityLauncher`，显示 `Sharing 1 file [JM350234]董卓 上+下.pdf`）；打开 PDF：`open_file` 经 FileProvider 调起系统 `PdfViewerActivity` 正常渲染；
+    - MediaStore 导出：`export_to_downloads` 在公共 `Download/JMComic Desk/[JM350234]董卓 上+下.pdf` 写出同大小文件并返回相对路径；
+    - 返回键：阅读器 → 关闭回书架；书架 → 切到下载台；下载台 → `moveTaskToBack` 回桌面且进程存活；删除弹层 → 关闭弹层；
+    - 常亮/沉浸式：阅读器打开时窗口 flags 出现 `KEEP_SCREEN_ON`，退出后消失；按 `F` 切沉浸后 `statusBars/navigationBars visible=false`，再按恢复 `visible=true`。
+  - 说明：① “打开文件夹”在 Android 上无对应概念，`open_folder` 暂未改造（P5 处理）；MediaStore 导出目前只有 Rust 命令与原生实现，设置页/卡片入口留待 P6；② 当前仍为模拟器验证，真机需复验厂商后台限制；③ 状态栏下阅读器顶栏触摸问题仍在（P6 safe-area 适配）。
+- [ ] 开始 P5：Rust 平台适配（`state.rs` 安卓默认目录指向应用专属外部 Download、`commands.rs` `open_folder` Android 处理、`tauri.conf.json` 移动端配置避免打包 63MB 引擎资源、capabilities、应用图标）
