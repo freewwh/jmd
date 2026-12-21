@@ -138,5 +138,9 @@ Android APK（单个应用进程）
 
 - [x] 新建分支 `feat/android`，本方案提交在该分支；`main` 未改动
 - [x] 依赖已全部就绪：`curl_cffi` 用 PyPI 官方 cp313 Android wheel；`pikepdf` 改用纯 Python `pypdf`（实测通过）；无需自建 wheel
-- [ ] 开始 P0：环境检查与 `tauri android init`
-- [ ] P1：Chaquopy 接入 + 回环桥接 + 真机 `engine.health` / `album.preview` 验证
+- [x] 开始 P0：环境检查与 `tauri android init`（`src-tauri/gen/android` 已提交；debug APK 在带 ARM 转译的 API 36 x86_64 模拟器上安装运行，显示 mock 模式 UI）
+- [x] P1：Chaquopy 接入 + 回环桥接 + `engine.health` / `album.preview` 验证（arm64 debug APK 在带 ARM 转译的 API 36 x86_64 模拟器上运行：日志 `[engine] ready: JMComic Engine 0.1.1 / jmcomic 2.7.16`，UI 显示“引擎就绪”，`album.preview 350234` 经 `curl_cffi 0.17.1` 真实请求成功返回《董卓 上+下》）
+  - 实现要点：`jm_bridge.py` 拆出 `EngineSession` + `LoopbackServer`（`127.0.0.1` 随机端口，首行 token 校验，stdio 模式保留）；Rust 新增 `EngineLaunch::Loopback` / `EngineProcessKind::Loopback` 与 `mobile.rs`（调用 Kotlin `EngineBridgePlugin`）；Gradle 仅保留 64 位 ABI（`arm64-v8a`、`x86_64`，改 `RustPlugin.kt`），`syncEnginePython` 将 `engine/jm_bridge.py` 与 `jm_engine/**/*.py` 同步到 `buildDir/python-src`；`pip --no-deps` 安装需显式补 `chaquopy-libffi/libxml2/libxslt/freetype/libjpeg/libyaml` 运行时库。
+  - 注意：P1 验证在模拟器（非物理真机）上完成，真机复验可安装 `arm64` debug APK；本机构建时 WorkBuddy 沙箱注入的 `PYTHONPATH` 会干扰 Gradle/Chaquopy 的 Python，需 `env -u PYTHONPATH` 构建；`src-tauri/gen/android/app/build` 本机为指向 D 盘的 junction（已被 gitignore，不入库）。
+  - 顺带修复：`backend.py::_load_cover` 原以 `.bin` 后缀调用 `download_album_cover`，jmcomic 因未知扩展名拒绝写图导致封面为空；现改为先下载到 `.jpg` 临时文件再转存 `cover_{id}.bin`（桌面/安卓共用）。
+- [ ] 开始 P2：桌面端回归（`npm run typecheck` / `npm run build` / `cargo check` / engine 单测）并补齐引擎重启、断线重连与超时行为验证，随后进入 P3 路径与导出适配
