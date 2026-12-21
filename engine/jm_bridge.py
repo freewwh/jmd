@@ -354,6 +354,13 @@ def start_server(token: str = "", mock: bool = False) -> int:
             level=logging.WARNING,
             format="[jm-engine] %(levelname)s %(name)s: %(message)s",
         )
+    try:
+        from jm_engine.android_webp import install as install_android_webp
+
+        if install_android_webp():
+            log("Android WebP codec bridge enabled for Pillow")
+    except Exception as exc:  # noqa: BLE001 - never block engine startup
+        log(f"webp bridge install failed: {exc}")
     with _server_lock:
         existing = _server
         if (
