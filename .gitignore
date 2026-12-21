@@ -43,3 +43,6 @@ design-system/
 *.njsproj
 *.sln
 *.sw?
+
+# Android self-built wheels (binary, not committed)
+android/wheels/*.whl
