@@ -709,6 +709,38 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(second["title"], "JM350235")
         self.assertIsNone(second["coverDataUrl"])
 
+    def test_load_cover_downloads_via_image_suffix_and_caches(self):
+        from PIL import Image
+
+        from jm_engine.backend import RealBackend
+
+        class FakeClient:
+            def __init__(self):
+                self.calls = []
+
+            async def download_album_cover(self, album_id, save_path, size=""):
+                suffix = os.path.splitext(save_path)[1].lower()
+                if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
+                    raise ValueError(f"unknown file extension: {suffix}")
+                self.calls.append((album_id, save_path, size))
+                buffer = io.BytesIO()
+                Image.new("RGB", (30, 40), (200, 100, 50)).save(buffer, "JPEG")
+                with open(save_path, "wb") as file:
+                    file.write(buffer.getvalue())
+
+        async def scenario():
+            backend = RealBackend(lambda *_: None)
+            client = FakeClient()
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                cover = await backend._load_cover(client, "350234", tmp)
+                self.assertTrue(cover.startswith("data:image/jpeg;base64,"))
+                self.assertEqual(os.listdir(tmp), ["cover_350234.bin"])
+                again = await backend._load_cover(client, "350234", tmp)
+                self.assertEqual(again, cover)
+                self.assertEqual(len(client.calls), 1)
+
+        asyncio.run(scenario())
+
     def test_mock_search_filters_and_paginates(self):
         async def scenario():
             async def emit(event, data):

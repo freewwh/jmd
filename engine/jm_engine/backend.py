@@ -367,7 +367,19 @@ class RealBackend:
         cover_path = os.path.join(cache_dir, f"cover_{album_id}.bin")
         try:
             if not os.path.exists(cover_path) or os.path.getsize(cover_path) == 0:
-                await client.download_album_cover(album_id, cover_path, size="_3x4")
+                # jmcomic picks the image writer from the target suffix and
+                # rejects unknown ones such as ".bin", so download to a
+                # temporary image path and move it into the cache slot.
+                temp_path = f"{cover_path}.download.jpg"
+                try:
+                    await client.download_album_cover(album_id, temp_path, size="_3x4")
+                    os.replace(temp_path, cover_path)
+                finally:
+                    if os.path.exists(temp_path):
+                        try:
+                            os.remove(temp_path)
+                        except OSError:
+                            pass
             with open(cover_path, "rb") as file:
                 data = file.read(2_500_000)
             if not data:
