@@ -18,6 +18,11 @@ class StartEngineArgs {
   var mock: Boolean = false
 }
 
+@InvokeArg
+class StopEngineArgs {
+  var token: String? = null
+}
+
 /**
  * Starts the embedded Python engine (Chaquopy) as a loopback TCP server and
  * reports the port back to Rust. The engine speaks the same JSON Lines
@@ -48,13 +53,19 @@ class EngineBridgePlugin(private val activity: Activity) : Plugin(activity) {
 
   @Command
   fun stopEngine(invoke: Invoke) {
+    val args = invoke.parseArgs(StopEngineArgs::class.java)
     executor.execute {
       try {
         if (!Python.isStarted()) {
           invoke.resolve()
           return@execute
         }
-        Python.getInstance().getModule("jm_bridge").callAttr("stop_server")
+        val module = Python.getInstance().getModule("jm_bridge")
+        if (args.token.isNullOrEmpty()) {
+          module.callAttr("stop_server")
+        } else {
+          module.callAttr("stop_server", args.token)
+        }
         invoke.resolve()
       } catch (error: Exception) {
         invoke.reject("Failed to stop embedded engine: ${error.message}", error)

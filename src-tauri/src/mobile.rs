@@ -19,6 +19,11 @@ pub struct StartEngineResult {
     pub port: u16,
 }
 
+#[derive(Serialize)]
+pub struct StopEngineArgs {
+    pub token: Option<String>,
+}
+
 pub struct EngineBridge<R: Runtime>(PluginHandle<R>);
 
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
@@ -49,13 +54,19 @@ pub async fn start_engine<R: Runtime>(
 }
 
 /// Stops the in-process Python engine loopback server, if it is running.
-pub async fn stop_engine<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+///
+/// Passing the client token makes the stop a no-op when a newer bridge has
+/// already replaced the one this caller owned.
+pub async fn stop_engine<R: Runtime>(
+    app: &AppHandle<R>,
+    token: Option<String>,
+) -> Result<(), String> {
     let Some(bridge) = app.try_state::<EngineBridge<R>>() else {
         return Ok(());
     };
     bridge
         .0
-        .run_mobile_plugin_async::<serde_json::Value>("stopEngine", ())
+        .run_mobile_plugin_async::<serde_json::Value>("stopEngine", StopEngineArgs { token })
         .await
         .map(|_| ())
         .map_err(|err| err.to_string())

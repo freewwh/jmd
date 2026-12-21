@@ -230,6 +230,7 @@ class LoopbackServer:
         self.port = 0
         self._ready = threading.Event()
         self._error: str | None = None
+        self._clients: set[asyncio.StreamWriter] = set()
 
     def start(self, timeout: float = 20.0) -> int:
         self.thread = threading.Thread(
@@ -278,6 +279,14 @@ class LoopbackServer:
         try:
             await self.stop_event.wait()
         finally:
+            # Close connected clients first so a restart does not have to wait
+            # for them to disconnect on their own.
+            for writer in list(self._clients):
+                try:
+                    writer.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._clients.clear()
             server.close()
             try:
                 await asyncio.wait_for(server.wait_closed(), timeout=2.0)
@@ -287,6 +296,7 @@ class LoopbackServer:
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
+        self._clients.add(writer)
         try:
             try:
                 raw = await asyncio.wait_for(reader.readline(), timeout=15.0)
@@ -303,6 +313,7 @@ class LoopbackServer:
         except Exception as exc:  # noqa: BLE001
             log(f"loopback session error: {exc}")
         finally:
+            self._clients.discard(writer)
             try:
                 writer.close()
                 await writer.wait_closed()
@@ -320,6 +331,8 @@ class LoopbackServer:
             pass
         if self.thread is not None:
             self.thread.join(timeout)
+            if self.thread.is_alive():
+                log("loopback server stop timed out")
 
 
 _server_lock = threading.Lock()
@@ -330,7 +343,9 @@ def start_server(token: str = "", mock: bool = False) -> int:
     """Start (or reuse) the loopback TCP server and return its port.
 
     Called from Kotlin through Chaquopy; the returned port is bound to
-    127.0.0.1 only.
+    127.0.0.1 only. A running server is reused only when the client presents
+    the same token and mode; otherwise it is replaced so a reconnecting or
+    recreated client never talks to a bridge bound to a stale token.
     """
     global _server
     if not logging.getLogger().handlers:
@@ -340,27 +355,39 @@ def start_server(token: str = "", mock: bool = False) -> int:
             format="[jm-engine] %(levelname)s %(name)s: %(message)s",
         )
     with _server_lock:
+        existing = _server
         if (
-            _server is not None
-            and _server.port
-            and _server.thread is not None
-            and _server.thread.is_alive()
+            existing is not None
+            and existing.port
+            and existing.thread is not None
+            and existing.thread.is_alive()
         ):
-            return _server.port
+            if existing.token == str(token or "") and existing.mock == bool(mock):
+                return existing.port
+            log("replacing loopback server (client token or mode changed)")
+            _server = None
+            existing.stop()
         server = LoopbackServer(str(token or ""), bool(mock))
         port = server.start()
         _server = server
         return port
 
 
-def stop_server() -> bool:
-    """Stop the loopback TCP server if it is running."""
+def stop_server(token: str = "") -> bool:
+    """Stop the loopback TCP server if it is running.
+
+    When ``token`` is given the server is only stopped if it was started with
+    that token, so a stale client cannot tear down a newer bridge instance.
+    """
     global _server
     with _server_lock:
         server = _server
+        if server is None:
+            return False
+        if token and server.token != str(token):
+            log("ignored stop_server from a stale client")
+            return False
         _server = None
-    if server is None:
-        return False
     server.stop()
     return True
 

@@ -760,6 +760,91 @@ class SearchTests(unittest.TestCase):
         asyncio.run(scenario())
 
 
+class LoopbackBridgeTests(unittest.TestCase):
+    @staticmethod
+    def _connect(port: int, token: str):
+        import socket
+
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        sock.sendall((token + "\n").encode("utf-8"))
+        sock.settimeout(5)
+        return sock, sock.makefile("rb")
+
+    @staticmethod
+    def _rpc(sock, stream, payload: dict) -> dict:
+        import json
+
+        sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        line = stream.readline()
+        return json.loads(line) if line else {}
+
+    def test_handshake_replacement_and_token_scoped_stop(self):
+        import jm_bridge
+
+        try:
+            first_port = jm_bridge.start_server("token-one", mock=True)
+            self.assertGreater(first_port, 0)
+
+            bad_sock, bad_stream = self._connect(first_port, "token-wrong")
+            try:
+                try:
+                    self.assertEqual(bad_stream.readline(), b"")
+                except OSError:
+                    pass
+            finally:
+                bad_stream.close()
+                bad_sock.close()
+
+            sock, stream = self._connect(first_port, "token-one")
+            try:
+                reply = self._rpc(
+                    sock, stream, {"id": "r1", "method": "engine.health", "params": {}}
+                )
+                self.assertTrue(reply["ok"])
+                self.assertTrue(reply["result"]["mock"])
+            finally:
+                stream.close()
+                sock.close()
+
+            # Same token and mode reuse the running server; a reconnecting
+            # client opens a fresh session against it.
+            self.assertEqual(jm_bridge.start_server("token-one", mock=True), first_port)
+            sock_re, stream_re = self._connect(first_port, "token-one")
+            reply = self._rpc(
+                sock_re, stream_re, {"id": "r2", "method": "engine.health", "params": {}}
+            )
+            self.assertTrue(reply["ok"])
+
+            # A different token replaces the bridge; the old client is
+            # disconnected and its stale stop cannot tear down the new server.
+            second_port = jm_bridge.start_server("token-two", mock=True)
+            self.assertGreater(second_port, 0)
+            try:
+                self.assertEqual(stream_re.readline(), b"")
+            except OSError:
+                pass
+            finally:
+                stream_re.close()
+                sock_re.close()
+
+            sock2, stream2 = self._connect(second_port, "token-two")
+            try:
+                reply = self._rpc(
+                    sock2, stream2, {"id": "r3", "method": "engine.health", "params": {}}
+                )
+                self.assertTrue(reply["ok"])
+            finally:
+                stream2.close()
+                sock2.close()
+
+            # A stale client cannot stop the newer bridge.
+            self.assertFalse(jm_bridge.stop_server("token-one"))
+            self.assertTrue(jm_bridge.stop_server("token-two"))
+            self.assertFalse(jm_bridge.stop_server())
+        finally:
+            jm_bridge.stop_server()
+
+
 class MergeExportTests(unittest.TestCase):
     @staticmethod
     def _album(name="夏日頌歌"):

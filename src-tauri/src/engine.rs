@@ -72,6 +72,10 @@ impl EngineLaunch {
             | EngineLaunch::Loopback { mock } => *mock,
         }
     }
+
+    fn is_loopback(&self) -> bool {
+        matches!(self, EngineLaunch::Loopback { .. })
+    }
 }
 
 enum EngineProcessKind {
@@ -79,6 +83,7 @@ enum EngineProcessKind {
     #[cfg(target_os = "android")]
     Loopback {
         writer: tokio::net::tcp::OwnedWriteHalf,
+        token: String,
     },
 }
 
@@ -88,11 +93,11 @@ struct EngineProcess {
 }
 
 impl EngineProcess {
-    fn is_loopback(&self) -> bool {
+    fn loopback_token(&self) -> Option<String> {
         match &self.kind {
-            EngineProcessKind::Child { .. } => false,
+            EngineProcessKind::Child { .. } => None,
             #[cfg(target_os = "android")]
-            EngineProcessKind::Loopback { .. } => true,
+            EngineProcessKind::Loopback { token, .. } => Some(token.clone()),
         }
     }
 
@@ -111,7 +116,7 @@ impl EngineProcess {
                 stdin.flush().await
             }
             #[cfg(target_os = "android")]
-            EngineProcessKind::Loopback { writer } => {
+            EngineProcessKind::Loopback { writer, .. } => {
                 writer.write_all(line).await?;
                 writer.flush().await
             }
@@ -289,8 +294,14 @@ impl EngineManager {
             }
         }
 
+        let health_timeout = if self.launch.is_loopback() {
+            // Cold start on Android also imports jmcomic on the Python side.
+            Duration::from_secs(45)
+        } else {
+            Duration::from_secs(25)
+        };
         let health_result = self
-            .request("engine.health", json!({}), Duration::from_secs(25))
+            .request("engine.health", json!({}), health_timeout)
             .await;
         match health_result {
             Ok(value) => {
@@ -442,36 +453,45 @@ impl EngineManager {
             "[engine] embedded bridge listening on 127.0.0.1:{port}"
         ));
 
-        let stream = TcpStream::connect(("127.0.0.1", port))
-            .await
-            .map_err(|err| {
-                ApiError::new("ENGINE_START_FAILED", "无法连接内嵌下载引擎。")
-                    .with_detail(format!("127.0.0.1:{port}: {err}"))
-            })?;
-        let (read_half, mut write_half) = stream.into_split();
+        let connect_timeout = Duration::from_secs(5);
         let handshake = format!("{token}\n");
-        write_half
-            .write_all(handshake.as_bytes())
-            .await
-            .and_then(|_| Ok(()))
-            .map_err(|err| {
-                ApiError::new("ENGINE_START_FAILED", "无法向内嵌下载引擎发送握手。")
-                    .with_detail(err.to_string())
-            })?;
-        write_half.flush().await.map_err(|err| {
-            ApiError::new("ENGINE_START_FAILED", "无法向内嵌下载引擎发送握手。")
-                .with_detail(err.to_string())
-        })?;
+        let connected = tokio::time::timeout(connect_timeout, async {
+            let stream = TcpStream::connect(("127.0.0.1", port)).await?;
+            let (read_half, mut write_half) = stream.into_split();
+            write_half.write_all(handshake.as_bytes()).await?;
+            write_half.flush().await?;
+            Ok::<_, std::io::Error>((read_half, write_half))
+        })
+        .await;
 
-        Ok((
-            EngineProcess {
-                kind: EngineProcessKind::Loopback {
-                    writer: write_half,
+        match connected {
+            Ok(Ok((read_half, write_half))) => Ok((
+                EngineProcess {
+                    kind: EngineProcessKind::Loopback {
+                        writer: write_half,
+                        token,
+                    },
+                    generation,
                 },
-                generation,
-            },
-            read_half,
-        ))
+                read_half,
+            )),
+            Ok(Err(err)) => {
+                // Never leave a freshly started bridge behind when the socket
+                // handshake fails; the next attempt would have a new token.
+                let _ = crate::mobile::stop_engine(&self.app, Some(token)).await;
+                let error = ApiError::new("ENGINE_START_FAILED", "无法连接内嵌下载引擎。")
+                    .with_detail(format!("127.0.0.1:{port}: {err}"));
+                self.push_log(format!("[engine] {}", error));
+                Err(error)
+            }
+            Err(_) => {
+                let _ = crate::mobile::stop_engine(&self.app, Some(token)).await;
+                let error = ApiError::new("ENGINE_START_FAILED", "连接内嵌下载引擎超时。")
+                    .with_detail(format!("127.0.0.1:{port}"));
+                self.push_log(format!("[engine] {}", error));
+                Err(error)
+            }
+        }
     }
 
     async fn alive_health(&self) -> Option<EngineHealth> {
@@ -641,27 +661,29 @@ impl EngineManager {
             if is_current {
                 process
                     .take()
-                    .map(|mut item| (item.reap_status(), item.is_loopback()))
+                    .map(|mut item| (item.reap_status(), item.loopback_token()))
             } else {
                 None
             }
         };
 
-        let Some((status, loopback)) = exited else {
+        let Some((status, loopback_token)) = exited else {
             return;
         };
 
-        if loopback {
+        if let Some(token) = loopback_token {
             self.push_log("[engine] embedded bridge connection closed");
             #[cfg(target_os = "android")]
             {
-                let app = self.app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(err) = crate::mobile::stop_engine(&app).await {
-                        eprintln!("[engine] failed to stop embedded bridge: {err}");
-                    }
-                });
+                // Stop the embedded bridge before reporting the exit so a
+                // reconnect started by `handle_engine_exit` cannot race with
+                // this cleanup and lose its freshly started server.
+                if let Err(err) = crate::mobile::stop_engine(&self.app, Some(token)).await {
+                    self.push_log(format!("[engine] failed to stop embedded bridge: {err}"));
+                }
             }
+            #[cfg(not(target_os = "android"))]
+            let _ = token;
         } else {
             self.push_log(format!(
                 "[engine] process exited: {}",
@@ -700,22 +722,25 @@ impl EngineManager {
 
     async fn stop_process(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
-        let was_loopback = {
+        let loopback_token = {
             let mut process = self.process.lock().await;
             if let Some(mut item) = process.take() {
+                let token = item.loopback_token();
                 item.kill();
-                item.is_loopback()
+                token
             } else {
-                false
+                None
             }
         };
-        if was_loopback {
+        if let Some(token) = loopback_token {
             #[cfg(target_os = "android")]
             {
-                if let Err(err) = crate::mobile::stop_engine(&self.app).await {
+                if let Err(err) = crate::mobile::stop_engine(&self.app, Some(token)).await {
                     self.push_log(format!("[engine] failed to stop embedded bridge: {err}"));
                 }
             }
+            #[cfg(not(target_os = "android"))]
+            let _ = token;
         }
         if let Ok(mut guard) = self.health.lock() {
             *guard = None;
