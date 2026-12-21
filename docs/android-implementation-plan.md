@@ -1,7 +1,7 @@
 # JMComic Desk 安卓端实施方案
 
 > 分支：`feat/android`（所有安卓相关开发只在此分支进行，`main` 保持桌面端现状）
-> 状态：方案已定稿，等待 `curl_cffi` / `pikepdf` 的 Android wheel 后进行 P1 验证
+> 状态：方案已定稿；`curl_cffi` 改用 PyPI 官方 cp313 Android wheel（无需自建），仅 `pikepdf` 待用户构建 Android wheel 后进入 P1 验证
 
 ## 1. 目标与非目标
 
@@ -49,23 +49,28 @@ Android APK（单个应用进程）
 
 | 包 | 来源 | 说明 |
 |---|---|---|
-| `pillow==11.0.0`、`pycryptodome==3.21.0`、`pyyaml==6.0.3`、`lxml==5.3.0`、`cffi==1.17.1` | Chaquopy 官方索引 | 已有 cp313 `android_24_arm64_v8a` wheel |
+| `pillow==11.0.0`、`pycryptodome==3.21.0`、`pyyaml==6.0.3`、`lxml==5.3.0`、`cffi==1.17.1`、`psutil` | Chaquopy 官方索引 | 已有 cp313 `android_24_arm64_v8a` wheel（`cffi` 索引最高为 1.17.1） |
+| `curl_cffi==0.17.1` | PyPI 官方 Android wheel | `curl_cffi-0.17.1-cp313-cp313-android_24_arm64_v8a.whl`（8.2MB，自包含：`_wrapper.abi3.so` 静态链入 curl-impersonate，仅额外携带 `libc++_shared`，LOAD 段均 0x4000 对齐，兼容 16KB 页）。依赖 `cffi>=2.1.1`、`certifi>=2026.10.19`，见下方说明 |
+| `certifi` | PyPI | 纯 Python |
 | `img2pdf==0.6.3` | PyPI | 纯 Python，依赖 Pillow |
 | `jmcomic==2.7.16` | PyPI（`--no-deps` 安装） | 纯 Python；用 `--no-deps` 绕开其对 `curl-cffi` 的强制依赖声明 |
-| `curl_cffi`、`pikepdf` | **自建 Android wheel**（用户提供） | 放入 `android/wheels/`，由 Chaquopy `pip { install("…whl") }` 安装 |
+| `pikepdf` | **自建 Android wheel**（用户提供） | 放入 `android/wheels/`，由 Chaquopy `pip { install("…whl") }` 安装 |
 
-- **兜底**：若 `curl_cffi` wheel 不可用，则写同名 shim（requests/urllib3 实现 jmcomic 用到的 `Session/AsyncSession/exceptions`）——仅在实测站点不校验 TLS 指纹时有效；若 `pikepdf` wheel 不可用，则 `pdf_export.add_pdf_outline` 改用纯 Python 的 `pypdf`。
-- `jmcomic` 若存在按 `__file__` 读取的数据文件，按需在 Chaquopy 配置 `extractPackages("jmcomic")`。
+**cffi 版本问题（已实测）**：PyPI 上 `cffi 2.1.1` 没有 Android wheel（只有 iOS/macOS/Linux/Windows），但 Chaquopy 索引提供 `cffi 1.17.1` 的 cp313 arm64 wheel。curl_cffi 0.17.1 元数据声明 `cffi>=2.1.1`，但桌面 Python 3.13 实测 `curl_cffi 0.17.1 + cffi 1.17.1` 可正常 import 并以 `impersonate="chrome"` 完成 HTTPS 请求（200），说明该约束是构建期要求、运行时 ABI 兼容。Chaquopy 安装时对 `curl_cffi`、`jmcomic` 使用 `--no-deps`，显式安装 `cffi`、`certifi`、`pillow` 等依赖，避免 pip 因版本约束拒绝解析。
 
-### 2.4 自建 wheel 交付约定
+**原则：不设兜底，保持与上游引擎一致**。不使用 curl_cffi shim，也不把 pikepdf 换成 pypdf。若真机上 `curl_cffi` 无法加载/使用（或 `pikepdf` 最终无可用 wheel），暂停并汇报，不擅自降级实现。
 
+### 2.4 自建 wheel 交付约定（仅 `pikepdf`）
+
+- `curl_cffi` 已确认可直接用 PyPI 官方 `cp313-cp313-android_24_arm64_v8a` wheel，无需自建。
 - 目标解释器：**CPython 3.13**（与 Chaquopy `version = "3.13"` 一致；如需换 3.12 请提前说明）。
 - ABI：**arm64-v8a**（必需）；`x86_64` 可选（仅模拟器用）。
 - 文件名平台标签：Chaquopy 格式 `android_24_arm64_v8a`，例如
-  `curl_cffi-0.17.1-cp313-cp313-android_24_arm64_v8a.whl`、`pikepdf-10.18.5-cp313-cp313-android_24_arm64_v8a.whl`。
-- 放置路径：`android/wheels/`（二进制 whl 不提交进 git，仅保留本说明与 `.gitkeep`）。
-- 要求：`.so` 使用 Android NDK 编译（`arm64-v8a`），依赖库随 wheel 打包（`*.libs/` 或 `*.data/` 形式，Chaquopy 会将其放入 APK `lib/`）；`curl_cffi` 需带 libcurl-impersonate，`pikepdf` 需带 libqpdf。建议 `LOAD` 段按 16KB 对齐（`align 0x4000`）以兼容 Android 15+ 16KB 页设备。
-- 拿到后我会先用 `unzip -l` + `readelf -l` 检查，再接入 Chaquopy 实测 `engine.health` 与 `album.preview`。
+  `pikepdf-10.18.5-cp313-cp313-android_24_arm64_v8a.whl`（以实际构建结果为准）。
+- 放置路径：`android/wheels/`（二进制 whl 不提交进 git，仅保留说明与 `.gitkeep`）。
+- 要求：`.so` 使用 Android NDK 编译（`arm64-v8a`），依赖库随 wheel 打包（`*.libs/` 或 `*.data/` 形式，Chaquopy 会将其放入 APK `lib/`）；`pikepdf` 需带 libqpdf；建议 `LOAD` 段按 16KB 对齐（`align 0x4000`）以兼容 Android 15+ 16KB 页设备。
+- 拿到后我会先用 `unzip -l` + ELF 检查，再接入 Chaquopy 实测。
+- `jmcomic` 若存在按 `__file__` 读取的数据文件，按需在 Chaquopy 配置 `extractPackages("jmcomic")`。
 
 ### 2.5 存储与路径
 
@@ -117,7 +122,7 @@ Android APK（单个应用进程）
 
 ## 5. 风险与回退
 
-1. **curl_cffi 真机请求被站点 TLS 指纹校验拦截**（最高风险）：自建 wheel 正常即解决；否则退回 shim/pypdf 方案并重新评估。
+1. **curl_cffi 在真机上加载/使用失败**（最高风险）：已确认 PyPI 有官方 cp313 Android wheel 且 wheel 自包含、16KB 对齐；桌面实测 cffi 1.17.1 可驱动 curl_cffi 0.17.1。仍待真机验证 `_wrapper.abi3.so`（链接 `libpython3.13.so` + Chaquopy cffi 1.17.1）。若失败：先评估为 Chaquopy 构建 `cffi 2.1.1` Android wheel；仍不行则**按约定暂停并汇报**，不做 shim 降级。
 2. Chaquopy 与 Tauri 模板 AGP 版本不兼容：调整 Chaquopy 版本或模板 AGP 版本。
 3. APK 体积（Python + 依赖预计 +40–60MB）：仅保留 `arm64-v8a`。
 4. Android 15+ 16KB 页设备：自建 wheel 按 16KB 对齐编译，真机验证。
@@ -128,6 +133,6 @@ Android APK（单个应用进程）
 ## 6. 当前状态与下一步
 
 - [x] 新建分支 `feat/android`，本方案提交在该分支；`main` 未改动
-- [ ] 等待用户提供 `curl_cffi`、`pikepdf` 的 Android wheel（放 `android/wheels/`，命名见 2.4）
+- [ ] 等待用户提供 `pikepdf` 的 Android wheel（放 `android/wheels/`，命名见 2.4；`curl_cffi` 用 PyPI 官方 cp313 wheel）
 - [ ] 开始 P0：环境检查与 `tauri android init`
 - [ ] P1：Chaquopy 接入 + 回环桥接 + 真机 `engine.health` / `album.preview` 验证
