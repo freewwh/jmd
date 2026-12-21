@@ -147,4 +147,14 @@ Android APK（单个应用进程）
   - 回环生命周期加固：`jm_bridge.py` 的 `start_server` 仅在 token/模式一致时复用，否则替换旧服务并断开旧连接；`stop_server(token)` 带 token 校验，旧客户端无法停掉新桥；`LoopbackServer.stop()` 主动关闭已连接客户端。
   - Rust：`EngineProcessKind::Loopback` 记录 token；`stop_process` / `handle_process_exit` 带 token 停止内嵌桥（断线退出时先 await 停桥再通知上层，避免与重连竞态）；连接/握手 5s 超时、连接失败清理新桥；回环启动健康检查超时 45s（覆盖 Android 冷启动导入 jmcomic）。
   - 验证：`cargo check`（桌面 + `aarch64-linux-android`）、`npm run typecheck`、engine 单测 34 项全绿（新增 `LoopbackBridgeTests`：错误 token 拒绝、同 token 重连、不同 token 替换并断开旧连接、过期 token 无法停新桥）；桌面 stdio sidecar mock 回归通过；模拟器 arm64 APK 冷启动 `app_bootstrap` 就绪、设置→运行日志→重启引擎（旧端口关闭、新端口监听、约 0.5s 就绪）、重启后 `album.preview 350234` 真实请求与封面正常。
-- [ ] 开始 P3：路径（下载目录/缓存）与 `jmcomic` 数据文件提取适配（`add_pdf_outline` 的 `pypdf` 增量写入已提前完成，需在 Android 端一并验证）；Android 上完成预览 → 下载 1 话 → 导出 PDF/EPUB/ZIP → 书架扫描 → 阅读 ZIP/EPUB 内页
+- [x] P3：Android 引擎与导出适配 + 全链路验证
+  - WebP 解码桥接（`engine/jm_engine/android_webp.py`）：Chaquopy 的 Pillow 11.0.0 wheel 不含 WebP 支持（`PIL/_imaging.so` 未链 `_webp`，索引也无 `libwebp`），而 jmcomic 页面图基本为 `.webp`，导致下载全部 `cannot identify image file`。现于 `jm_bridge.start_server()` 调用 `install()`：仅 Chaquopy 且 Pillow 无 WebP 时，按 RIFF/WEBP 魔数拦截 `PIL.Image.open`（用 Android `BitmapFactory.decodeByteArray` 解码后转 PNG 交回原 open），并 patch `Image.save`（目标 WEBP 时用 `Bitmap.copyPixelsFromBuffer` + `compress(WEBP_LOSSY)` 编码）；桌面为 no-op，`JM_DISABLE_ANDROID_WEBP=1` 可禁用。
+  - PDF 书签：`pdf_export.add_pdf_outline` 改用 `pypdf==7.4.2` 增量写入（运行时不再依赖 `pikepdf`；`pikepdf` 仅保留桌面测试校验），`requirements.txt`/`pyproject.toml` 加 `pypdf`，`jm_engine.spec` 去掉 `pikepdf`、`excludes` 加 `pikepdf/android/java`；单测 36 项全绿（含 `test_pdf_outline_is_appended_incrementally`：原 PDF 前缀保留、增量 < 4KB、pypdf 读回书签）。
+  - 设备验证（模拟器 arm64 debug APK `D:/Android/downloads/jmd-p3c-arm64.apk`，主机真实网络）：
+    - 冷启动日志 `Android WebP codec bridge enabled for Pillow` → `[engine] ready`；解析 `350234` 得到《董卓 上+下》2 话 / 50 页；
+    - 下载 1 话（25 张 `.webp`）成功；再次提交 2 话 + PDF 导出时，已有 25 张自动跳过、仅下载第 2 话 25 张，导出 `[JM350234]董卓 上+下.pdf`（34.9MB）；拉回主机用 pypdf 校验：50 页，书签 `第1话 董卓 上+下 → p0`、`第2话 董卓 下 → p25`；
+    - 书架扫描：1 作品 / 2 章节 / 50 页 / 50.6MB，卡片显示 原图/EPUB/PDF/ZIP 徽标，封面正常，阅读进度（第1话第1页 2%）持久化；
+    - 删除“仅原图”后书架变为“仅导出”并保留 EPUB/PDF/ZIP；此时点击阅读分别走 `library_archive_chapters` → `extract_archive_pages`，ZIP 与 EPUB 均能解压到应用 cache `reader/<hash>` 并在阅读器显示（顶栏来源分别为 `ZIP 解压阅读` / `EPUB 解压阅读`，1/25 页，图片经 asset 协议加载）。
+  - 已知问题（留待后续阶段）：① 安卓上“打开 PDF/打开文件夹”经 `tauri_plugin_opener` 打开应用私有文件失败，UI 有错误提示，需 P4/P5 的 FileProvider + `ACTION_VIEW`；② 阅读器顶栏位于透明状态栏下方，物理触摸点被系统状态栏区域拦截（CDP/桌面正常），需 P6 做 safe-area/沉浸式适配；③ 退出应用时 `stopEngine` 偶发 `Null pointer in call_method obj argument`（Chaquopy 关闭期 `getModule` 返回空），仅日志报错不影响退出，P4 改 Kotlin 插件时加空值保护。
+  - 注：P3 未改动 `state.rs` 的默认下载目录（当前验证用的下载目录由前端设置选择应用专属外部目录 `Android/data/com.jmcomic.desktop/files/Download/JMComic Desk`），默认目录适配按计划在 P5 处理。
+- [ ] 开始 P4：Kotlin 原生插件（前台服务/通知/权限/WakeLock、FileProvider 打开与分享、MediaStore 导出、返回键/沉浸式/常亮），同时处理 P3 记录的 ③ 退出空值保护
