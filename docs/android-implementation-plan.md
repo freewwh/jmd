@@ -79,7 +79,7 @@ Android APK（单个应用进程）
 | 项 | Android 方案 |
 |---|---|
 | 配置/任务/缓存 | `app_config_dir` / `app_data_dir` / `app_cache_dir`（Tauri 在 Android 上映射到应用私有目录，沿用 `resolve_paths`） |
-| 默认下载目录 | 应用专属外部目录 `Context.getExternalFilesDir(DIRECTORY_DOWNLOADS)/JMComic Desk`（Kotlin 插件提供，免权限，文件管理器/USB 可见于 `Android/data/com.jmcomic.desktop/files/`） |
+| 默认下载目录 | 应用专属外部目录 `Context.getExternalFilesDir(DIRECTORY_DOWNLOADS)/JMComic Desk`（Tauri `download_dir()` 经 Kotlin `PathPlugin` 映射，`state.rs` 拼接 `JMComic Desk`；免权限，文件管理器/USB 可见于 `Android/data/com.jmcomic.desktop/files/`） |
 | 公共目录导出（可选，P4） | MediaStore 写入公共 `Download/JMComic Desk`，设置里提供“导出到系统下载目录” |
 | 目录选择器 | Android 上隐藏桌面端“默认下载目录”自由选择；若需要则走 SAF `ACTION_OPEN_DOCUMENT_TREE`（持久化授权） |
 | 书架扫描 | `library.rs` 逻辑不变，根目录换成上面的 Android 下载目录 |
@@ -170,4 +170,18 @@ Android APK（单个应用进程）
     - 返回键：阅读器 → 关闭回书架；书架 → 切到下载台；下载台 → `moveTaskToBack` 回桌面且进程存活；删除弹层 → 关闭弹层；
     - 常亮/沉浸式：阅读器打开时窗口 flags 出现 `KEEP_SCREEN_ON`，退出后消失；按 `F` 切沉浸后 `statusBars/navigationBars visible=false`，再按恢复 `visible=true`。
   - 说明：① “打开文件夹”在 Android 上无对应概念，`open_folder` 暂未改造（P5 处理）；MediaStore 导出目前只有 Rust 命令与原生实现，设置页/卡片入口留待 P6；② 当前仍为模拟器验证，真机需复验厂商后台限制；③ 状态栏下阅读器顶栏触摸问题仍在（P6 safe-area 适配）。
-- [ ] 开始 P5：Rust 平台适配（`state.rs` 安卓默认目录指向应用专属外部 Download、`commands.rs` `open_folder` Android 处理、`tauri.conf.json` 移动端配置避免打包 63MB 引擎资源、capabilities、应用图标）
+- [x] P5：Rust 平台适配、移动端配置与应用图标
+  - 路径：`state.rs::resolve_paths` 按平台拆分——Android 跳过 `portable.flag` 探测，`config/data/cache/log` 使用应用私有目录，`download_root` 取 Tauri `download_dir()`（Kotlin `PathPlugin.getDownloadDir` → `getExternalFilesDir(DIRECTORY_DOWNLOADS)`），默认保存目录为 `download_root/JMComic Desk`；新增 `AppPaths::validate_download_dir`（Android 限制在应用外部文件目录/应用数据目录内，先做词法 `.`/`..` 归一化；桌面为 no-op），`update_settings` / `create_task` 校验并返回中文提示，`load_settings` 对空值或非法目录自动回退默认值。
+  - 打开：`commands.rs::open_folder` 改为 `async`，Android 分支走 `mobile::open_file`（FileProvider + `ACTION_VIEW`）：单文件直接打开；目录优先打开根部的 PDF > EPUB > ZIP，否则递归查找首张图片（jpg/jpeg/png/webp/gif/bmp/avif）；空目录返回 `NO_OPENABLE_FILE` 友好提示；桌面 Windows/macOS/Linux 逻辑保持不变（`cfg` 隔离）。
+  - 移动端配置：新增 `src-tauri/tauri.android.conf.json`（平台配置经 JSON Merge Patch 合并），覆盖 `bundle.resources: []`，Android 构建不再把桌面 `engine/`（63MB `jm-engine.exe` + `.pyd/.dll`）复制进 assets；`src-tauri/gen/android/app/src/main/assets/` 仅剩 Chaquopy 运行时与生成的 `tauri.conf.json`。桌面 `tauri.conf.json` 与打包配置未改动。
+  - capabilities：`capabilities/default.json` 的 `core:default` / `opener:default` / `dialog:default` 在 `android-schema.json` 中均存在，Android 构建无权限告警，无需新增 capability。
+  - 图标：用 `npx tauri icon src-tauri/icons/icon.png` 生成 Android 自适应图标（`mipmap-anydpi-v26/ic_launcher.xml`、各密度 `ic_launcher/ic_launcher_round/ic_launcher_foreground.png`、`values/ic_launcher_background.xml`），删除模板 `drawable/ic_launcher_background.xml` 与 `drawable-v24/ic_launcher_foreground.xml`；启动器图标与桌面/应用内图标一致。
+  - 前端：`api.ts::pickFolder` 在 Android 抛友好提示；设置页/下载台在 Android 隐藏“选择”按钮并提示“保存在应用专属目录，可修改其下的子目录名”；队列/下载台任务卡按钮在 Android 显示“打开文件”。
+  - 验证（模拟器 arm64 debug APK `D:/Android/downloads/jmd-p5-arm64.apk`；`npm run typecheck`、`npm run build`、桌面 `cargo check` 通过）：
+    - APK 内 `assets/engine` 条目为 0（P4 为 63MB），生成的 `assets/tauri.conf.json` 中 `bundle.resources=[]`；
+    - 冷启动 `app_bootstrap` 就绪，默认保存目录为 `/storage/emulated/0/Android/data/com.jmcomic.desktop/files/Download/JMComic Desk`；设置页无“选择”按钮、显示专属目录提示；
+    - 目录校验：`/storage/emulated/0/Download/JMComic Desk`、`.../JMComic Desk/../../../..`、`.../JMComic Desk/../../../shared` 均返回 `INVALID_SETTINGS` 中文提示，合法子目录可保存；将设备 `settings.json` 改成桌面风格路径后重启自动回退默认目录；
+    - `open_folder`：作品目录 → 相册（Google Photos）显示首张 `.webp`；含导出文件的 `JMComic Desk` 目录 → 系统 PDF 查看器打开 PDF；单文件路径 → PDF 查看器；空目录 → `NO_OPENABLE_FILE`“文件夹里还没有可打开的文件（PDF、EPUB、ZIP 或图片）。”；
+    - 启动器应用列表显示新的棕红色书本图标；书架扫描 1 作品、3 个历史任务正常。
+  - 说明：APK 仍约 337MB 是 debug 构建（Rust debug `.so` 约 136MB 未剥离、Chaquopy 依赖等），release 精简与签名在 P7 处理；当前仍为模拟器验证，真机待复验。
+- [ ] 开始 P6：前端响应式与触控（断点 ~860px 底部 Tab/抽屉、`100dvh` + safe-area、逐页适配、去 hover-only、Reader 点击区/滑动/双指缩放，顺带修复状态栏下阅读器顶栏触摸被拦截，并补 MediaStore“导出到系统下载目录”入口）
