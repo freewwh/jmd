@@ -1,12 +1,9 @@
 # Android wheels
 
-自建的 Android wheel（`pikepdf` 等）放在此目录，二进制文件不提交进 git。
+当前运行时**不需要**任何自建 Android wheel：
+- `curl_cffi`：使用 PyPI 官方 `curl_cffi-0.17.1-cp313-cp313-android_24_arm64_v8a.whl`
+- `pikepdf`：已由纯 Python 的 `pypdf` 替代（写 PDF 章节书签），不再需要
 
-`curl_cffi` 不需要放在这里：PyPI 官方已提供 `curl_cffi-0.17.1-cp313-cp313-android_24_arm64_v8a.whl`，Chaquopy 构建时直接安装。
-
-约定（仅自建 wheel）：
-- CPython 3.13，ABI `arm64-v8a`（模拟器可另加 `x86_64`），minSdk 24
-- 文件名平台标签为 Chaquopy 格式 `android_24_arm64_v8a`，例如 `pikepdf-10.18.5-cp313-cp313-android_24_arm64_v8a.whl`
-- `.so` 使用 Android NDK 编译，依赖库随 wheel 打包，建议按 16KB 页对齐（`LOAD align 0x4000`）
+此目录与约定保留备用（将来确有依赖需要自建时）：二进制 whl 不提交进 git；CPython 3.13、ABI `arm64-v8a`、标签 `android_24_arm64_v8a`、`.so` 用 NDK 编译且依赖库随 wheel 打包、建议 16KB 页对齐（`LOAD align 0x4000`）。
 
 详见 `docs/android-implementation-plan.md` 第 2.3、2.4 节。
