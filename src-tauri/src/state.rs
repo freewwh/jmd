@@ -104,6 +104,11 @@ impl AppState {
 
     fn emit_task(&self, task: &DownloadTask) {
         let _ = self.app.emit("task://updated", task.clone());
+        #[cfg(target_os = "android")]
+        {
+            let tasks = self.tasks_snapshot();
+            crate::mobile::sync_download_notification(&self.app, &tasks);
+        }
     }
 
     pub async fn bootstrap(self: &Arc<Self>) -> BootstrapPayload {

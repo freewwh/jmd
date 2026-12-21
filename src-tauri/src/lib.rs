@@ -39,7 +39,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init());
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(mobile::init());
+    let builder = builder
+        .plugin(mobile::init())
+        .plugin(mobile::init_platform());
     let app = builder
         .setup(|app| {
             let state = AppState::new(app.handle().clone());
@@ -57,6 +59,10 @@ pub fn run() {
             commands::remove_task,
             commands::open_folder,
             commands::open_file,
+            commands::share_file,
+            commands::export_to_downloads,
+            commands::set_keep_screen_on,
+            commands::set_immersive,
             commands::list_tasks,
             commands::get_logs,
             commands::clear_logs,

@@ -1,4 +1,7 @@
 <resources>
     <string name="app_name">"JMComic Desk"</string>
     <string name="main_activity_title">"JMComic Desk"</string>
+    <string name="download_channel_name">"下载进度"</string>
+    <string name="download_channel_description">"显示后台下载任务的进度"</string>
+    <string name="download_notification_default_message">"正在准备下载…"</string>
 </resources>

@@ -216,7 +216,7 @@ fn nearest_existing_dir(path: &std::path::Path) -> Option<PathBuf> {
 }
 
 #[tauri::command]
-pub fn open_file(path: String, state: AppStateRef<'_>) -> Result<(), ApiError> {
+pub async fn open_file(path: String, state: AppStateRef<'_>) -> Result<(), ApiError> {
     let normalized = crate::models::normalize_path(&path);
     if normalized.is_empty() {
         return Err(ApiError::new("PATH_EMPTY", "没有可打开的文件路径。"));
@@ -236,7 +236,14 @@ pub fn open_file(path: String, state: AppStateRef<'_>) -> Result<(), ApiError> {
             .map_err(|detail| ApiError::new("OPEN_FAILED", "无法打开文件。").with_detail(detail));
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile::open_file(&state.app, normalized)
+            .await
+            .map_err(|detail| ApiError::new("OPEN_FAILED", "无法打开文件。").with_detail(detail));
+    }
+
+    #[cfg(all(not(windows), not(target_os = "android")))]
     {
         use tauri_plugin_opener::OpenerExt;
         state
@@ -245,6 +252,102 @@ pub fn open_file(path: String, state: AppStateRef<'_>) -> Result<(), ApiError> {
             .open_path(normalized, None::<&str>)
             .map(|_| ())
             .map_err(|err| ApiError::new("OPEN_FAILED", "无法打开文件。").with_detail(err.to_string()))
+    }
+}
+
+#[tauri::command]
+pub async fn share_file(
+    path: String,
+    title: Option<String>,
+    state: AppStateRef<'_>,
+) -> Result<(), ApiError> {
+    let normalized = crate::models::normalize_path(&path);
+    if normalized.is_empty() {
+        return Err(ApiError::new("PATH_EMPTY", "没有可分享的文件路径。"));
+    }
+    if !PathBuf::from(&normalized).is_file() {
+        return Err(
+            ApiError::new("PATH_NOT_FOUND", "文件不存在，可能已被移动或删除。")
+                .with_detail(&normalized),
+        );
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile::share_file(&state.app, normalized, title)
+            .await
+            .map_err(|detail| ApiError::new("SHARE_FAILED", "无法分享文件。").with_detail(detail));
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (&state, title, normalized);
+        Err(ApiError::new("UNSUPPORTED", "当前平台不支持系统分享。"))
+    }
+}
+
+#[tauri::command]
+pub async fn export_to_downloads(path: String, state: AppStateRef<'_>) -> Result<String, ApiError> {
+    let normalized = crate::models::normalize_path(&path);
+    if normalized.is_empty() {
+        return Err(ApiError::new("PATH_EMPTY", "没有可导出的文件路径。"));
+    }
+    if !PathBuf::from(&normalized).is_file() {
+        return Err(
+            ApiError::new("PATH_NOT_FOUND", "文件不存在，可能已被移动或删除。")
+                .with_detail(&normalized),
+        );
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile::export_to_downloads(&state.app, normalized)
+            .await
+            .map_err(|detail| {
+                ApiError::new("EXPORT_FAILED", "无法导出到系统下载目录。").with_detail(detail)
+            });
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (&state, normalized);
+        Err(ApiError::new("UNSUPPORTED", "当前平台不支持导出到系统下载目录。"))
+    }
+}
+
+#[tauri::command]
+pub async fn set_keep_screen_on(enabled: bool, state: AppStateRef<'_>) -> Result<(), ApiError> {
+    #[cfg(target_os = "android")]
+    {
+        crate::mobile::set_keep_screen_on(&state.app, enabled)
+            .await
+            .map_err(|detail| {
+                ApiError::new("PLATFORM_ERROR", "无法设置屏幕常亮。").with_detail(detail)
+            })
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (&state, enabled);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn set_immersive(enabled: bool, state: AppStateRef<'_>) -> Result<(), ApiError> {
+    #[cfg(target_os = "android")]
+    {
+        crate::mobile::set_immersive(&state.app, enabled)
+            .await
+            .map_err(|detail| {
+                ApiError::new("PLATFORM_ERROR", "无法切换沉浸模式。").with_detail(detail)
+            })
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (&state, enabled);
+        Ok(())
     }
 }
 

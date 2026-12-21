@@ -61,6 +61,12 @@ class EngineBridgePlugin(private val activity: Activity) : Plugin(activity) {
           return@execute
         }
         val module = Python.getInstance().getModule("jm_bridge")
+        if (module == null) {
+          // Chaquopy can tear the module cache down while the activity is
+          // finishing; nothing is left to stop in that case.
+          invoke.resolve()
+          return@execute
+        }
         if (args.token.isNullOrEmpty()) {
           module.callAttr("stop_server")
         } else {

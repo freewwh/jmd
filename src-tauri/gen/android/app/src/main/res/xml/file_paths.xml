@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-  <external-path name="my_images" path="." />
-  <cache-path name="my_cache_images" path="." />
+  <!-- Exported albums and files live under the app-specific external directory
+       (Android/data/<package>/files) so they can be shared without broad
+       storage permissions. -->
+  <external-files-path name="exports" path="." />
+  <files-path name="internal" path="." />
+  <cache-path name="cache" path="." />
 </paths>
