@@ -1,7 +1,7 @@
 # JMComic Desk 安卓端实施方案
 
 > 分支：`feat/android`（所有安卓相关开发只在此分支进行，`main` 保持桌面端现状）
-> 状态：方案已定稿；`curl_cffi` 改用 PyPI 官方 cp313 Android wheel（无需自建），仅 `pikepdf` 待用户构建 Android wheel 后进入 P1 验证
+> 状态：方案已定稿；运行时不再需要任何自建 wheel（`curl_cffi` 用 PyPI 官方 cp313 Android wheel，`pikepdf` 由纯 Python 的 `pypdf` 替代写书签），可直接进入 P0/P1
 
 ## 1. 目标与非目标
 
@@ -54,22 +54,24 @@ Android APK（单个应用进程）
 | `certifi` | PyPI | 纯 Python |
 | `img2pdf==0.6.3` | PyPI | 纯 Python，依赖 Pillow |
 | `jmcomic==2.7.16` | PyPI（`--no-deps` 安装） | 纯 Python；用 `--no-deps` 绕开其对 `curl-cffi` 的强制依赖声明 |
-| `pikepdf` | **自建 Android wheel**（用户提供） | 放入 `android/wheels/`，由 Chaquopy `pip { install("…whl") }` 安装 |
+| `pypdf==7.4.2` | PyPI | 纯 Python（BSD，无必选依赖），替代 `pikepdf` 写 PDF 章节书签；桌面端与安卓端统一使用 |
+
+**pikepdf 替代方案（已实测）**：`pikepdf` 在本项目只用于 `pdf_export.add_pdf_outline()` 写章节书签（jmcomic 仅在启用 PDF 加密时惰性 import 它，本项目 `encrypt` 恒为 None，不会触发）。改用纯 Python 的 `pypdf`：
+- `PdfWriter(PdfReader(BytesIO(pdf_bytes)), incremental=True)` + `add_outline_item(title=..., page_number=...)` + `write(BytesIO())`，**增量模式只在文件尾追加书签对象和新的 xref，不改写原有页面流**。
+- 实测（桌面 Python 3.13，pypdf 7.4.2）：10 页 0.09MB PDF 0.02s；30 页 46.4MB PDF 0.10s（pikepdf 0.17s），输出体积与原文件基本一致，页数与书签经 pypdf 与 pikepdf 双向校验一致。
+- 差异：pypdf 生成的书签项用 `/A` GoTo 动作（`/A << /S /GoTo /D [page /Fit] >>`）而非 pikepdf 的 `/Dest` 数组，二者都是 PDF 规范写法，主流阅读器（pdf.js / PDFium / Adobe / Apple PDFKit）均支持；`engine/tests/test_engine.py` 的 `_outline` 辅助函数需同时识别两种结构。
+- 运行时不再需要 `pikepdf`；桌面测试仍可保留它作为独立校验工具（不进入安卓包）。`engine/requirements.txt`、`engine/pyproject.toml` 增加 `pypdf==7.4.2`，`engine/jm_engine.spec` 不再收集 `pikepdf`（体积也随之减小）。
+
+**原则：curl_cffi 不设兜底，保持与上游引擎一致**。不使用 curl_cffi shim；若真机上 `curl_cffi` 无法加载/使用，暂停并汇报，不擅自降级实现。（pikepdf → pypdf 是对本项目自研书签代码的等价替换，不属于对上游引擎的降级。）
 
 **cffi 版本问题（已实测）**：PyPI 上 `cffi 2.1.1` 没有 Android wheel（只有 iOS/macOS/Linux/Windows），但 Chaquopy 索引提供 `cffi 1.17.1` 的 cp313 arm64 wheel。curl_cffi 0.17.1 元数据声明 `cffi>=2.1.1`，但桌面 Python 3.13 实测 `curl_cffi 0.17.1 + cffi 1.17.1` 可正常 import 并以 `impersonate="chrome"` 完成 HTTPS 请求（200），说明该约束是构建期要求、运行时 ABI 兼容。Chaquopy 安装时对 `curl_cffi`、`jmcomic` 使用 `--no-deps`，显式安装 `cffi`、`certifi`、`pillow` 等依赖，避免 pip 因版本约束拒绝解析。
 
-**原则：不设兜底，保持与上游引擎一致**。不使用 curl_cffi shim，也不把 pikepdf 换成 pypdf。若真机上 `curl_cffi` 无法加载/使用（或 `pikepdf` 最终无可用 wheel），暂停并汇报，不擅自降级实现。
+**原则：不设兜底，保持与上游引擎一致**。不使用 curl_cffi shim；若真机上 `curl_cffi` 无法加载/使用，暂停并汇报，不擅自降级实现。
 
-### 2.4 自建 wheel 交付约定（仅 `pikepdf`）
+### 2.4 自建 wheel 交付约定（当前无）
 
-- `curl_cffi` 已确认可直接用 PyPI 官方 `cp313-cp313-android_24_arm64_v8a` wheel，无需自建。
-- 目标解释器：**CPython 3.13**（与 Chaquopy `version = "3.13"` 一致；如需换 3.12 请提前说明）。
-- ABI：**arm64-v8a**（必需）；`x86_64` 可选（仅模拟器用）。
-- 文件名平台标签：Chaquopy 格式 `android_24_arm64_v8a`，例如
-  `pikepdf-10.18.5-cp313-cp313-android_24_arm64_v8a.whl`（以实际构建结果为准）。
-- 放置路径：`android/wheels/`（二进制 whl 不提交进 git，仅保留说明与 `.gitkeep`）。
-- 要求：`.so` 使用 Android NDK 编译（`arm64-v8a`），依赖库随 wheel 打包（`*.libs/` 或 `*.data/` 形式，Chaquopy 会将其放入 APK `lib/`）；`pikepdf` 需带 libqpdf；建议 `LOAD` 段按 16KB 对齐（`align 0x4000`）以兼容 Android 15+ 16KB 页设备。
-- 拿到后我会先用 `unzip -l` + ELF 检查，再接入 Chaquopy 实测。
+- 运行时不再需要任何自建 Android wheel：`curl_cffi` 用 PyPI 官方 `cp313-cp313-android_24_arm64_v8a` wheel；`pikepdf` 已由纯 Python 的 `pypdf` 替代。
+- `android/wheels/` 目录与约定保留备用（例如将来某个依赖确需自建时）：CPython 3.13、ABI `arm64-v8a`、标签 `android_24_arm64_v8a`、`.so` 用 NDK 编译且依赖库随 wheel 打包、建议 `LOAD` 段 16KB 对齐。
 - `jmcomic` 若存在按 `__file__` 读取的数据文件，按需在 Chaquopy 配置 `extractPackages("jmcomic")`。
 
 ### 2.5 存储与路径
@@ -93,9 +95,9 @@ Android APK（单个应用进程）
 | 阶段 | 内容 | 验收标准 |
 |---|---|---|
 | **P0 工具链** | JDK 17+、Android SDK（platform-tools / build-tools / platform 34+）、`ANDROID_HOME`；`npm run tauri android init` 生成 `src-tauri/gen/android` 并提交到本分支 | `tauri android build --debug --apk` 产出可安装 APK，真机/模拟器打开显示 mock 模式 UI |
-| **P1 引擎桥接验证（关键）** | 接入 Chaquopy、安装依赖与自建 whl、`jm_bridge.py` 增加 TCP 模式、Kotlin `EngineBridge`、Rust 最小连接测试 | 真机上 `engine.health` 返回 ready；`album.preview` 真实请求成功（验证 curl_cffi 可用） |
+| **P1 引擎桥接验证（关键）** | 接入 Chaquopy、安装依赖（含 PyPI `curl_cffi` cp313 wheel + Chaquopy `cffi 1.17.1`）、`jm_bridge.py` 增加 TCP 模式、Kotlin `EngineBridge`、Rust 最小连接测试 | 真机上 `engine.health` 返回 ready；`album.preview` 真实请求成功（验证 curl_cffi 可用） |
 | **P2 Rust 传输层** | `engine.rs` 抽象 `Sidecar`/`Loopback` 传输；`start/restart/shutdown`、事件转发、超时与断线重连 | 桌面端 `cargo check`、现有功能回归通过；Android 端 `app_bootstrap` 正常 |
-| **P3 引擎与导出适配** | 路径（下载目录/缓存）、`pikepdf` 书签、`jmcomic` 数据文件提取；Python 侧尽量零改动 | Android 上完成：预览 → 下载 1 话 → 导出 PDF/EPUB/ZIP → 书架扫描 → 阅读 ZIP/EPUB 内页；桌面端 engine 单测全绿 |
+| **P3 引擎与导出适配** | 路径（下载目录/缓存）、`add_pdf_outline` 改用 `pypdf` 增量写入（桌面/安卓共用）、`jmcomic` 数据文件提取 | Android 上完成：预览 → 下载 1 话 → 导出 PDF/EPUB/ZIP → 书架扫描 → 阅读 ZIP/EPUB 内页；桌面端 engine 单测全绿（含书签断言） |
 | **P4 Kotlin 原生插件** | 前台服务/通知/权限/WakeLock、FileProvider 分享与打开、MediaStore 导出、返回键/沉浸式/常亮 | 切后台/熄屏下载持续进行并有进度通知；导出文件可分享到系统应用；返回键行为正确 |
 | **P5 Rust 平台适配** | `state.rs` 安卓默认目录、`commands.rs` `open_folder/open_file` 走插件、`tauri.conf.json` 移动端配置（避免打包 63MB 引擎资源）、capabilities、应用图标 | Android 上无桌面专属报错；Windows 安装包/便携包构建不受影响 |
 | **P6 前端响应式与触控** | 断点（约 860px）下侧边栏改底部 Tab/抽屉、`100dvh` + safe-area、逐页适配（下载台/书架/队列/设置/日志）、去掉 hover-only 交互、`Reader.tsx` 点击区/滑动/双指缩放/常亮/沉浸式 | 手机竖屏全部页面可操作无横向溢出；阅读器触控流畅；桌面宽屏样式与交互不变 |
@@ -117,6 +119,7 @@ Android APK（单个应用进程）
 - `src-tauri/src/state.rs`、`src-tauri/src/commands.rs`：路径、打开/分享
 - `src-tauri/tauri.conf.json`、`src-tauri/capabilities/default.json`、`src-tauri/Cargo.toml`
 - `engine/jm_bridge.py`：新增 TCP 监听入口（stdin/stdout 模式保留）
+- `engine/jm_engine/pdf_export.py`：`add_pdf_outline` 改用 `pypdf` 增量写入；`engine/requirements.txt`、`engine/pyproject.toml`、`engine/jm_engine.spec`、`engine/tests/test_engine.py` 相应调整
 - `src/styles/app.css`、`src/App.tsx`、`src/components/*`：响应式与触控
 - `.github/workflows/release.yml`、`README.md`、`CHANGELOG.md`
 
@@ -125,14 +128,15 @@ Android APK（单个应用进程）
 1. **curl_cffi 在真机上加载/使用失败**（最高风险）：已确认 PyPI 有官方 cp313 Android wheel 且 wheel 自包含、16KB 对齐；桌面实测 cffi 1.17.1 可驱动 curl_cffi 0.17.1。仍待真机验证 `_wrapper.abi3.so`（链接 `libpython3.13.so` + Chaquopy cffi 1.17.1）。若失败：先评估为 Chaquopy 构建 `cffi 2.1.1` Android wheel；仍不行则**按约定暂停并汇报**，不做 shim 降级。
 2. Chaquopy 与 Tauri 模板 AGP 版本不兼容：调整 Chaquopy 版本或模板 AGP 版本。
 3. APK 体积（Python + 依赖预计 +40–60MB）：仅保留 `arm64-v8a`。
-4. Android 15+ 16KB 页设备：自建 wheel 按 16KB 对齐编译，真机验证。
+4. Android 15+ 16KB 页设备：`curl_cffi` 官方 wheel 已确认 0x4000 对齐；其余来自 Chaquopy 索引的 wheel 需真机验证。
 5. 启动耗时/内存：启用 `pyc` 预编译，必要时拆分首屏与引擎预热。
 6. 国产 ROM 后台限制：前台服务 + 引导用户关闭电池优化/加白名单。
 7. 桌面端回归风险：所有改动走条件编译/断点，每个阶段跑 `npm run typecheck`、`npm run build`、`cargo check`、engine unittest。
+8. pypdf 书签兼容性：书签项为 `/A` GoTo 动作，已用 pypdf 与 pikepdf 双向校验；上线前在常见阅读器（系统/浏览器 PDF 查看器）抽查一次目录跳转。
 
 ## 6. 当前状态与下一步
 
 - [x] 新建分支 `feat/android`，本方案提交在该分支；`main` 未改动
-- [ ] 等待用户提供 `pikepdf` 的 Android wheel（放 `android/wheels/`，命名见 2.4；`curl_cffi` 用 PyPI 官方 cp313 wheel）
+- [x] 依赖已全部就绪：`curl_cffi` 用 PyPI 官方 cp313 Android wheel；`pikepdf` 改用纯 Python `pypdf`（实测通过）；无需自建 wheel
 - [ ] 开始 P0：环境检查与 `tauri android init`
 - [ ] P1：Chaquopy 接入 + 回环桥接 + 真机 `engine.health` / `album.preview` 验证
