@@ -103,6 +103,33 @@ export async function openFile(path: string): Promise<void> {
   }
 }
 
+export async function shareFile(path: string, title?: string): Promise<void> {
+  if (IS_TAURI) {
+    await invoke("share_file", { path, title: title ?? null });
+  } else {
+    throw new Error("当前平台不支持系统分享。");
+  }
+}
+
+export async function exportToDownloads(path: string): Promise<string> {
+  if (IS_TAURI) {
+    return invoke<string>("export_to_downloads", { path });
+  }
+  throw new Error("当前平台不支持导出到系统下载目录。");
+}
+
+export async function setKeepScreenOn(enabled: boolean): Promise<void> {
+  if (IS_TAURI) {
+    await invoke("set_keep_screen_on", { enabled });
+  }
+}
+
+export async function setImmersive(enabled: boolean): Promise<void> {
+  if (IS_TAURI) {
+    await invoke("set_immersive", { enabled });
+  }
+}
+
 export async function readImageFile(path: string): Promise<string> {
   return IS_TAURI ? invoke<string>("read_image_file", { path }) : mock.readImageFile(path);
 }

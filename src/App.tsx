@@ -3,6 +3,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { CircleNotch, WarningCircle } from "@phosphor-icons/react";
 
 import * as api from "./lib/api";
+import { registerBackHandler } from "./lib/platform";
 import type {
   AlbumPreview,
   AlbumSearchItem,
@@ -69,6 +70,18 @@ export default function App() {
 
   const toastIdRef = useRef(0);
   const previousStatusRef = useRef<Map<string, TaskStatus>>(new Map());
+
+  useEffect(() => {
+    return registerBackHandler(() => {
+      // The first-run notice is mandatory, so back does not dismiss it.
+      if (noticeOpen) return true;
+      if (page !== "desk") {
+        setPage("desk");
+        return true;
+      }
+      return false;
+    });
+  }, [noticeOpen, page]);
 
   const pushToast = useCallback((kind: ToastKind, title: string, message?: string) => {
     toastIdRef.current += 1;

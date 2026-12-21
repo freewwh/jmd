@@ -15,6 +15,7 @@ import {
 } from "@phosphor-icons/react";
 
 import * as api from "../lib/api";
+import { isAndroid, registerBackHandler } from "../lib/platform";
 import type { ReaderState } from "../lib/types";
 import { clamp, cx, fileName } from "../lib/format";
 import {
@@ -379,6 +380,16 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
   /* --------------------------- fullscreen --------------------------- */
 
   const toggleFullscreen = useCallback(() => {
+    if (isAndroid) {
+      // WebView has no usable Fullscreen API here; drive the native immersive
+      // mode instead so the system bars hide/show reliably.
+      setIsFullscreen((previous) => {
+        const next = !previous;
+        void api.setImmersive(next).catch(() => undefined);
+        return next;
+      });
+      return;
+    }
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => undefined);
     } else {
@@ -389,6 +400,30 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
   useEffect(() => {
     overlayRef.current?.focus();
   }, []);
+
+  useEffect(() => {
+    if (!isAndroid) return;
+    void api.setKeepScreenOn(true).catch(() => undefined);
+    return () => {
+      void api.setKeepScreenOn(false).catch(() => undefined);
+      void api.setImmersive(false).catch(() => undefined);
+    };
+  }, []);
+
+  useEffect(() => {
+    return registerBackHandler(() => {
+      if (drawer) {
+        setDrawer(null);
+        return true;
+      }
+      if (isFullscreen) {
+        toggleFullscreen();
+        return true;
+      }
+      onClose();
+      return true;
+    });
+  }, [drawer, isFullscreen, onClose, toggleFullscreen]);
 
   useEffect(() => {
     const handleChange = () => setIsFullscreen(Boolean(document.fullscreenElement));

@@ -9,12 +9,14 @@ import {
   FileZip,
   FolderOpen,
   MagnifyingGlass,
+  ShareNetwork,
   Trash,
   WarningCircle,
   X,
 } from "@phosphor-icons/react";
 
 import * as api from "../lib/api";
+import { isAndroid, registerBackHandler } from "../lib/platform";
 import type {
   DownloadTask,
   EngineStatus,
@@ -202,6 +204,23 @@ export function LibraryPage({
       return;
     }
     onToast("error", "没有可阅读的内容", "该作品的原图与导出文件都不存在。");
+  };
+
+  const handleShare = async (album: LibraryAlbum) => {
+    const target =
+      album.exportFiles.find((file) => file.kind === "pdf") ??
+      album.exportFiles.find((file) => file.kind === "epub") ??
+      album.exportFiles.find((file) => file.kind === "zip") ??
+      null;
+    if (!target) {
+      onToast("info", "没有可分享的导出文件", "可重新下载并勾选 PDF / EPUB / ZIP 导出。");
+      return;
+    }
+    try {
+      await api.shareFile(target.path, `分享《${album.title}》`);
+    } catch (err) {
+      onToast("error", "无法分享文件", errorMessage(err));
+    }
   };
 
   const handleDeleted = (result: LibraryDeleteResult, album: LibraryAlbum) => {
@@ -470,17 +489,30 @@ export function LibraryPage({
                           </Button>
                         ) : null}
                         <span className="library-actions-spacer" />
-                        <IconButton
-                          label="打开文件夹"
-                          size="sm"
-                          onClick={() => {
-                            const target = album.dirs[0] ?? (album.exportFiles[0] ? dirName(album.exportFiles[0].path) : null);
-                            if (target) onOpenFolder(target);
-                          }}
-                          disabled={album.dirs.length === 0 && album.exportFiles.length === 0}
-                        >
-                          <FolderOpen size={17} />
-                        </IconButton>
+                        {isAndroid ? (
+                          <IconButton
+                            label="分享导出文件"
+                            size="sm"
+                            onClick={() => void handleShare(album)}
+                            disabled={album.exportFiles.length === 0}
+                          >
+                            <ShareNetwork size={17} />
+                          </IconButton>
+                        ) : (
+                          <IconButton
+                            label="打开文件夹"
+                            size="sm"
+                            onClick={() => {
+                              const target =
+                                album.dirs[0] ??
+                                (album.exportFiles[0] ? dirName(album.exportFiles[0].path) : null);
+                              if (target) onOpenFolder(target);
+                            }}
+                            disabled={album.dirs.length === 0 && album.exportFiles.length === 0}
+                          >
+                            <FolderOpen size={17} />
+                          </IconButton>
+                        )}
                         <IconButton
                           label="删除漫画"
                           size="sm"
@@ -538,6 +570,14 @@ function DeleteAlbumModal({
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [onCancel, submitting]);
+
+  useEffect(() => {
+    if (submitting) return;
+    return registerBackHandler(() => {
+      onCancel();
+      return true;
+    });
   }, [onCancel, submitting]);
 
   const handleConfirm = async () => {
