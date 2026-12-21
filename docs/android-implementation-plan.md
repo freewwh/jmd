@@ -143,4 +143,8 @@ Android APK（单个应用进程）
   - 实现要点：`jm_bridge.py` 拆出 `EngineSession` + `LoopbackServer`（`127.0.0.1` 随机端口，首行 token 校验，stdio 模式保留）；Rust 新增 `EngineLaunch::Loopback` / `EngineProcessKind::Loopback` 与 `mobile.rs`（调用 Kotlin `EngineBridgePlugin`）；Gradle 仅保留 64 位 ABI（`arm64-v8a`、`x86_64`，改 `RustPlugin.kt`），`syncEnginePython` 将 `engine/jm_bridge.py` 与 `jm_engine/**/*.py` 同步到 `buildDir/python-src`；`pip --no-deps` 安装需显式补 `chaquopy-libffi/libxml2/libxslt/freetype/libjpeg/libyaml` 运行时库。
   - 注意：P1 验证在模拟器（非物理真机）上完成，真机复验可安装 `arm64` debug APK；本机构建时 WorkBuddy 沙箱注入的 `PYTHONPATH` 会干扰 Gradle/Chaquopy 的 Python，需 `env -u PYTHONPATH` 构建；`src-tauri/gen/android/app/build` 本机为指向 D 盘的 junction（已被 gitignore，不入库）。
   - 顺带修复：`backend.py::_load_cover` 原以 `.bin` 后缀调用 `download_album_cover`，jmcomic 因未知扩展名拒绝写图导致封面为空；现改为先下载到 `.jpg` 临时文件再转存 `cover_{id}.bin`（桌面/安卓共用）。
-- [ ] 开始 P2：桌面端回归（`npm run typecheck` / `npm run build` / `cargo check` / engine 单测）并补齐引擎重启、断线重连与超时行为验证，随后进入 P3 路径与导出适配
+- [x] P2：Rust 传输层收尾与验证
+  - 回环生命周期加固：`jm_bridge.py` 的 `start_server` 仅在 token/模式一致时复用，否则替换旧服务并断开旧连接；`stop_server(token)` 带 token 校验，旧客户端无法停掉新桥；`LoopbackServer.stop()` 主动关闭已连接客户端。
+  - Rust：`EngineProcessKind::Loopback` 记录 token；`stop_process` / `handle_process_exit` 带 token 停止内嵌桥（断线退出时先 await 停桥再通知上层，避免与重连竞态）；连接/握手 5s 超时、连接失败清理新桥；回环启动健康检查超时 45s（覆盖 Android 冷启动导入 jmcomic）。
+  - 验证：`cargo check`（桌面 + `aarch64-linux-android`）、`npm run typecheck`、engine 单测 34 项全绿（新增 `LoopbackBridgeTests`：错误 token 拒绝、同 token 重连、不同 token 替换并断开旧连接、过期 token 无法停新桥）；桌面 stdio sidecar mock 回归通过；模拟器 arm64 APK 冷启动 `app_bootstrap` 就绪、设置→运行日志→重启引擎（旧端口关闭、新端口监听、约 0.5s 就绪）、重启后 `album.preview 350234` 真实请求与封面正常。
+- [ ] 开始 P3：路径（下载目录/缓存）与 `jmcomic` 数据文件提取适配（`add_pdf_outline` 的 `pypdf` 增量写入已提前完成，需在 Android 端一并验证）；Android 上完成预览 → 下载 1 话 → 导出 PDF/EPUB/ZIP → 书架扫描 → 阅读 ZIP/EPUB 内页
