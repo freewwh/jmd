@@ -48,6 +48,7 @@ import {
   statusTone,
 } from "../lib/format";
 import { albumLocalStatus, pickFolder } from "../lib/api";
+import { isAndroid } from "../lib/platform";
 import {
   Badge,
   Button,
@@ -498,7 +499,12 @@ export function DownloadPage({
               </button>
             </div>
             <div className="options-grid">
-              <Field label="保存目录" htmlFor="download-dir" className="span-2">
+              <Field
+                label="保存目录"
+                htmlFor="download-dir"
+                className="span-2"
+                hint={isAndroid ? "保存在应用专属目录，可修改其下的子目录名" : undefined}
+              >
                 <div className="path-input">
                   <Folder size={17} aria-hidden="true" />
                   <input
@@ -508,17 +514,19 @@ export function DownloadPage({
                     onChange={(event) => setDownloadDir(event.target.value)}
                     spellCheck={false}
                     autoComplete="off"
-                    placeholder="选择或输入保存目录"
+                    placeholder={isAndroid ? "应用专属保存目录" : "选择或输入保存目录"}
                   />
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon={<FolderOpen size={16} />}
-                    loading={picking}
-                    onClick={handlePickFolder}
-                  >
-                    选择
-                  </Button>
+                  {isAndroid ? null : (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={<FolderOpen size={16} />}
+                      loading={picking}
+                      onClick={handlePickFolder}
+                    >
+                      选择
+                    </Button>
+                  )}
                 </div>
               </Field>
 
@@ -812,7 +820,7 @@ function RecentTaskStrip({
             icon={<FolderOpen size={16} />}
             onClick={() => onOpenFolder(task.outputDir as string)}
           >
-            打开文件夹
+            {isAndroid ? "打开文件" : "打开文件夹"}
           </Button>
         ) : null}
         {canRetry ? (

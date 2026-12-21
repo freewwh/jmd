@@ -21,6 +21,7 @@ import type {
   TaskProgress,
 } from "./types";
 import { clamp } from "./format";
+import { isAndroid } from "./platform";
 
 const IS_TAURI = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -188,6 +189,9 @@ export async function pickFolder(defaultPath?: string): Promise<string | null> {
   if (!IS_TAURI) {
     await delay(120);
     return mock.defaultDownloadDir;
+  }
+  if (isAndroid) {
+    throw new Error("安卓端保存在应用专属目录，不支持选择其他文件夹。");
   }
   const selected = await open({
     directory: true,

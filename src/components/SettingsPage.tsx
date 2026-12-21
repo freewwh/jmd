@@ -22,6 +22,7 @@ import {
 import type { AppSettings, ClientImpl, EngineStatus, ImageFormat, NamingPreset, PageKey, PdfLayout, ProxyMode, ThemeMode } from "../lib/types";
 import { clamp, cx, toApiError } from "../lib/format";
 import { pickFolder } from "../lib/api";
+import { isAndroid } from "../lib/platform";
 import { PageHeader } from "./PageHeader";
 import { Badge, Button, Field, IconButton, SegmentedControl, Switch } from "./ui";
 
@@ -152,7 +153,12 @@ export function SettingsPage({
           </div>
         </div>
         <div className="settings-grid">
-          <Field label="默认保存目录" htmlFor="settings-download-dir" className="span-2">
+          <Field
+            label="默认保存目录"
+            htmlFor="settings-download-dir"
+            className="span-2"
+            hint={isAndroid ? "保存在应用专属目录，可修改其下的子目录名" : undefined}
+          >
             <div className="path-input">
               <Folder size={17} aria-hidden="true" />
               <input
@@ -162,17 +168,19 @@ export function SettingsPage({
                 onChange={(event) => update("defaultDownloadDir", event.target.value)}
                 spellCheck={false}
                 autoComplete="off"
-                placeholder="选择或输入默认保存目录"
+                placeholder={isAndroid ? "应用专属保存目录" : "选择或输入默认保存目录"}
               />
-              <Button
-                size="sm"
-                variant="secondary"
-                icon={<FolderOpen size={16} />}
-                loading={picking}
-                onClick={handlePickFolder}
-              >
-                选择
-              </Button>
+              {isAndroid ? null : (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<FolderOpen size={16} />}
+                  loading={picking}
+                  onClick={handlePickFolder}
+                >
+                  选择
+                </Button>
+              )}
             </div>
           </Field>
 

@@ -17,6 +17,11 @@ pub struct AppPaths {
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub log_dir: PathBuf,
+    /// Root directory that holds user downloads. On Android this is the
+    /// app-specific external Download folder; on desktop it is the system
+    /// download directory.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub download_root: PathBuf,
     pub default_download_dir: PathBuf,
 }
 
@@ -28,6 +33,64 @@ impl AppPaths {
     fn tasks_file(&self) -> PathBuf {
         self.data_dir.join("tasks.json")
     }
+
+    /// Android scoped storage only lets the app write inside its own sandbox,
+    /// so reject desktop-style paths early with a friendly message instead of
+    /// letting Python fail with a permission error. Desktop builds accept any
+    /// directory, making this a no-op.
+    #[cfg(target_os = "android")]
+    pub fn validate_download_dir(&self, dir: &str) -> Result<(), String> {
+        let normalized = normalize_path(dir);
+        if normalized.is_empty() {
+            return Err("请填写保存目录。".to_string());
+        }
+        let path = lexical_normalize(std::path::Path::new(&normalized));
+        if !path.is_absolute() {
+            return Err("请填写应用专属目录下的完整路径。".to_string());
+        }
+        let allowed = self.allowed_download_roots();
+        if allowed.iter().any(|root| path.starts_with(root)) {
+            Ok(())
+        } else {
+            Err(format!(
+                "安卓上只能保存到应用专属目录（{} 及其子目录）。",
+                self.default_download_dir.to_string_lossy()
+            ))
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn allowed_download_roots(&self) -> Vec<PathBuf> {
+        let mut roots = vec![self.download_root.clone()];
+        if let Some(parent) = self.download_root.parent() {
+            roots.push(parent.to_path_buf());
+        }
+        roots.push(self.data_dir.clone());
+        roots
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn validate_download_dir(&self, _dir: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Resolves `.` / `..` without touching the filesystem, so not-yet-created
+/// directories can be compared against allowed roots.
+#[cfg(target_os = "android")]
+fn lexical_normalize(path: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
 }
 
 pub struct AppState {
@@ -169,39 +232,70 @@ impl AppState {
 }
 
 fn resolve_paths(app: &AppHandle) -> AppPaths {
-    // Portable mode: a `portable.flag` file next to the executable keeps all
-    // user data inside the application folder (no installer, no AppData).
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(PathBuf::from))
+    #[cfg(target_os = "android")]
     {
-        if dir.join("portable.flag").exists() {
-            return AppPaths {
-                config_dir: dir.join("data"),
-                data_dir: dir.join("data"),
-                cache_dir: dir.join("cache"),
-                log_dir: dir.join("logs"),
-                default_download_dir: dir.join("downloads"),
-            };
-        }
+        // Android has no installer or portable folder concept: keep config,
+        // cache and logs inside the app sandbox, and downloads under the
+        // app-specific external Download directory (`getExternalFilesDir`),
+        // which is writable without storage permissions and visible via USB.
+        let fallback = std::env::temp_dir().join("jmcomic-desk");
+        let config_dir = app.path().app_config_dir().unwrap_or_else(|_| fallback.join("config"));
+        let data_dir = app.path().app_data_dir().unwrap_or_else(|_| fallback.join("data"));
+        let cache_dir = app.path().app_cache_dir().unwrap_or_else(|_| fallback.join("cache"));
+        let log_dir = app.path().app_log_dir().unwrap_or_else(|_| fallback.join("logs"));
+        let download_root = app
+            .path()
+            .download_dir()
+            .or_else(|_| app.path().app_data_dir().map(|dir| dir.join("Download")))
+            .unwrap_or_else(|_| fallback.join("downloads"));
+        return AppPaths {
+            config_dir,
+            data_dir,
+            cache_dir,
+            log_dir,
+            default_download_dir: download_root.join("JMComic Desk"),
+            download_root,
+        };
     }
 
-    let fallback = std::env::temp_dir().join("jmcomic-desk");
-    let config_dir = app.path().app_config_dir().unwrap_or_else(|_| fallback.join("config"));
-    let data_dir = app.path().app_data_dir().unwrap_or_else(|_| fallback.join("data"));
-    let cache_dir = app.path().app_cache_dir().unwrap_or_else(|_| fallback.join("cache"));
-    let log_dir = app.path().app_log_dir().unwrap_or_else(|_| fallback.join("logs"));
-    let download_root = app
-        .path()
-        .download_dir()
-        .or_else(|_| app.path().home_dir())
-        .unwrap_or_else(|_| fallback.clone());
-    AppPaths {
-        config_dir,
-        data_dir,
-        cache_dir,
-        log_dir,
-        default_download_dir: download_root.join("JMComic Desk"),
+    #[cfg(not(target_os = "android"))]
+    {
+        // Portable mode: a `portable.flag` file next to the executable keeps all
+        // user data inside the application folder (no installer, no AppData).
+        if let Some(dir) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(PathBuf::from))
+        {
+            if dir.join("portable.flag").exists() {
+                return AppPaths {
+                    config_dir: dir.join("data"),
+                    data_dir: dir.join("data"),
+                    cache_dir: dir.join("cache"),
+                    log_dir: dir.join("logs"),
+                    default_download_dir: dir.join("downloads"),
+                    download_root: dir.join("downloads"),
+                };
+            }
+        }
+
+        let fallback = std::env::temp_dir().join("jmcomic-desk");
+        let config_dir = app.path().app_config_dir().unwrap_or_else(|_| fallback.join("config"));
+        let data_dir = app.path().app_data_dir().unwrap_or_else(|_| fallback.join("data"));
+        let cache_dir = app.path().app_cache_dir().unwrap_or_else(|_| fallback.join("cache"));
+        let log_dir = app.path().app_log_dir().unwrap_or_else(|_| fallback.join("logs"));
+        let download_root = app
+            .path()
+            .download_dir()
+            .or_else(|_| app.path().home_dir())
+            .unwrap_or_else(|_| fallback.clone());
+        AppPaths {
+            config_dir,
+            data_dir,
+            cache_dir,
+            log_dir,
+            default_download_dir: download_root.join("JMComic Desk"),
+            download_root,
+        }
     }
 }
 
@@ -213,7 +307,9 @@ fn load_settings(paths: &AppPaths) -> AppSettings {
     };
     match serde_json::from_str::<AppSettings>(&text) {
         Ok(mut settings) => {
-            if settings.default_download_dir.trim().is_empty() {
+            if settings.default_download_dir.trim().is_empty()
+                || paths.validate_download_dir(&settings.default_download_dir).is_err()
+            {
                 settings.default_download_dir = defaults.default_download_dir;
             }
             settings.sanitize()

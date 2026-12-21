@@ -8,6 +8,7 @@ import {
 } from "@phosphor-icons/react";
 
 import type { DownloadTask, EngineStatus, PageKey } from "../lib/types";
+import { isAndroid } from "../lib/platform";
 import {
   STATUS_LABELS,
   cx,
@@ -274,7 +275,7 @@ function TaskCard({
               icon={<FolderOpen size={16} />}
               onClick={() => onOpenFolder(task.outputDir as string)}
             >
-              打开文件夹
+              {isAndroid ? "打开文件" : "打开文件夹"}
             </Button>
           ) : null}
           {canRetry ? (
