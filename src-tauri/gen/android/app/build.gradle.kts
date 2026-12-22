@@ -1,3 +1,4 @@
+import java.io.FileInputStream
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -21,6 +22,15 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Local release signing: kept out of git via keystore.properties (ignored by
+// gen/android/.gitignore). When the file is absent (e.g. PR builds) the release
+// build stays unsigned instead of failing configuration.
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+if (keystorePropertiesFile.exists()) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+
 android {
     compileSdk = 37
     namespace = "com.jmcomic.desktop"
@@ -33,6 +43,16 @@ android {
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
         ndk {
             abiFilters += pythonAbis
+        }
+    }
+    signingConfigs {
+        if (keystorePropertiesFile.exists()) {
+            create("release") {
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("password")
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("password")
+            }
         }
     }
     buildTypes {
@@ -49,6 +69,9 @@ android {
             }
         }
         getByName("release") {
+            if (keystorePropertiesFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             optimization {
                enable = true
             }
