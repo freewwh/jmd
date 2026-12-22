@@ -10,6 +10,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::engine::EngineManager;
 use crate::models::*;
+use crate::update::{load_prefs, UpdatePrefs};
 
 #[derive(Debug, Clone)]
 pub struct AppPaths {
@@ -98,6 +99,7 @@ pub struct AppState {
     pub engine: Arc<EngineManager>,
     pub tasks: Mutex<Vec<DownloadTask>>,
     pub settings: Mutex<AppSettings>,
+    pub update_prefs: Mutex<UpdatePrefs>,
     pub paths: AppPaths,
 }
 
@@ -118,6 +120,7 @@ impl AppState {
         let _ = fs::create_dir_all(&paths.default_download_dir);
 
         let settings = load_settings(&paths);
+        let update_prefs = Mutex::new(load_prefs(&paths));
         let mut tasks = load_tasks(&paths);
         let mut changed = false;
         for task in &mut tasks {
@@ -143,6 +146,7 @@ impl AppState {
             engine,
             tasks: Mutex::new(tasks),
             settings: Mutex::new(settings),
+            update_prefs,
             paths,
         })
     }

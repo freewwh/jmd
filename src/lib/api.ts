@@ -1,6 +1,7 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 import type {
   AlbumPreview,
@@ -19,6 +20,10 @@ import type {
   SearchMainTag,
   TaskOptions,
   TaskProgress,
+  UpdateInfo,
+  UpdatePrefs,
+  UpdateProgress,
+  UpdateState,
 } from "./types";
 import { clamp } from "./format";
 import { isAndroid } from "./platform";
@@ -223,12 +228,74 @@ export async function subscribeEngine(handler: (status: EngineStatus) => void): 
   return mock.subscribeEngine(handler);
 }
 
+export async function updateGetState(): Promise<UpdateState> {
+  return IS_TAURI ? invoke<UpdateState>("update_get_state") : mock.updateGetState();
+}
+
+export async function updateCheck(force = false): Promise<UpdateInfo> {
+  return IS_TAURI ? invoke<UpdateInfo>("update_check", { force }) : mock.updateCheck(force);
+}
+
+export async function updateInstall(): Promise<void> {
+  if (IS_TAURI) {
+    await invoke("update_install");
+    return;
+  }
+  await mock.updateInstall();
+}
+
+export async function updateCancel(): Promise<void> {
+  if (IS_TAURI) {
+    await invoke("update_cancel");
+    return;
+  }
+  mock.updateCancel();
+}
+
+export async function updateSetPrefs(prefs: {
+  autoCheck: boolean;
+  skippedVersion: string | null;
+}): Promise<UpdatePrefs> {
+  return IS_TAURI
+    ? invoke<UpdatePrefs>("update_set_prefs", {
+        autoCheck: prefs.autoCheck,
+        skippedVersion: prefs.skippedVersion,
+      })
+    : mock.updateSetPrefs(prefs);
+}
+
+export async function subscribeUpdateProgress(
+  handler: (progress: UpdateProgress) => void,
+): Promise<UnlistenFn> {
+  if (IS_TAURI) {
+    return listen<UpdateProgress>("update://progress", (event) => handler(event.payload));
+  }
+  return mock.subscribeUpdateProgress(handler);
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (IS_TAURI) {
+    await openUrl(url);
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
 /* -------------------------------------------------------------------------- */
 /* Browser mock — used only when the UI runs in a normal browser (vite dev).   */
 /* The real desktop app always talks to the Rust backend and Python sidecar.   */
 /* -------------------------------------------------------------------------- */
 
 const MOCK_SETTINGS_KEY = "jmcomic-desk.mock.settings";
+const MOCK_UPDATE_KEY = "jmcomic-desk.mock.update";
+const MOCK_CURRENT_VERSION = "0.1.1";
+const MOCK_NEXT_VERSION = "0.2.0";
+const MOCK_RELEASE_URL = "https://github.com/freewwh/jmd/releases/latest";
+const MOCK_UPDATE_NOTES = [
+  "新增应用内检查与更新：桌面端与安卓端均可一键下载并安装新版本",
+  "优化更新提示：启动后静默检查，发现新版本时在设置页与侧栏显示红点",
+  "修复阅读器缩放、章节切换与移动端布局的若干问题",
+].join("\n");
 const CHAPTER_TITLES = ["潮汐车站", "玻璃海", "第七码头", "慢速流星", "无声邮局", "归航"];
 const CHAPTER_PAGES = [8, 7, 8, 7, 8, 8];
 const MOCK_DESCRIPTION =
@@ -408,12 +475,23 @@ class BrowserMock {
   private taskListeners = new Set<(task: DownloadTask) => void>();
   private logListeners = new Set<(line: string) => void>();
   private engineListeners = new Set<(status: EngineStatus) => void>();
+  private updateListeners = new Set<(progress: UpdateProgress) => void>();
+  private updatePrefs: UpdatePrefs = {
+    autoCheck: true,
+    skippedVersion: null,
+    lastCheckAt: null,
+    lastSeenVersion: MOCK_CURRENT_VERSION,
+  };
+  private updateCurrentVersion = MOCK_CURRENT_VERSION;
+  private updateInstalling = false;
+  private updateCancelRequested = false;
   private runtimes = new Map<string, { cancelled: boolean }>();
   private taskCounter = 0;
   private library: LibraryAlbum[] = [];
 
   constructor() {
     this.settings = this.loadSettings();
+    this.updatePrefs = this.loadUpdatePrefs();
     this.library = [this.makeDemoAlbum()];
   }
 
@@ -483,6 +561,31 @@ class BrowserMock {
     this.logListeners.forEach((listener) => listener(stamped));
   }
 
+  private loadUpdatePrefs(): UpdatePrefs {
+    try {
+      const raw = window.localStorage.getItem(MOCK_UPDATE_KEY);
+      if (raw) {
+        return { ...this.updatePrefs, ...(JSON.parse(raw) as Partial<UpdatePrefs>) };
+      }
+    } catch {
+      // Ignore storage errors in private browsing modes.
+    }
+    return { ...this.updatePrefs };
+  }
+
+  private saveUpdatePrefs(): void {
+    try {
+      window.localStorage.setItem(MOCK_UPDATE_KEY, JSON.stringify(this.updatePrefs));
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  private emitUpdate(progress: UpdateProgress): void {
+    const payload = clone(progress);
+    this.updateListeners.forEach((listener) => listener(payload));
+  }
+
   private emitTask(task: DownloadTask): void {
     const payload = clone(task);
     this.taskListeners.forEach((listener) => listener(payload));
@@ -506,6 +609,153 @@ class BrowserMock {
   subscribeEngine(handler: (status: EngineStatus) => void): UnlistenFn {
     this.engineListeners.add(handler);
     return () => this.engineListeners.delete(handler);
+  }
+
+  subscribeUpdateProgress(handler: (progress: UpdateProgress) => void): UnlistenFn {
+    this.updateListeners.add(handler);
+    return () => this.updateListeners.delete(handler);
+  }
+
+  async updateGetState(): Promise<UpdateState> {
+    const cached = this.updatePrefs.cached?.info ?? null;
+    return clone({
+      currentVersion: this.updateCurrentVersion,
+      prefs: this.updatePrefs,
+      cached,
+      justUpdatedFrom: null,
+      platform: "desktop" as const,
+      installKind: "installer" as const,
+      releaseUrl: MOCK_RELEASE_URL,
+    });
+  }
+
+  async updateCheck(force = false): Promise<UpdateInfo> {
+    await delay(force ? 680 : 320);
+    const hasNewer = this.updateCurrentVersion === MOCK_CURRENT_VERSION;
+    const version = hasNewer ? MOCK_NEXT_VERSION : this.updateCurrentVersion;
+    const info: UpdateInfo = {
+      currentVersion: this.updateCurrentVersion,
+      version,
+      available: hasNewer,
+      skipped: this.updatePrefs.skippedVersion === version,
+      notes: hasNewer ? MOCK_UPDATE_NOTES : null,
+      pubDate: hasNewer ? "2026-12-22T08:00:00Z" : null,
+      size: hasNewer ? 45_000_000 : null,
+      platform: "desktop",
+      installKind: "installer",
+      downloadUrl: hasNewer ? MOCK_RELEASE_URL : null,
+      releaseUrl: MOCK_RELEASE_URL,
+      checkedAt: Date.now(),
+      fromCache: false,
+    };
+    this.updatePrefs = {
+      ...this.updatePrefs,
+      lastCheckAt: info.checkedAt,
+      cached: { checkedAt: info.checkedAt, info },
+    };
+    this.saveUpdatePrefs();
+    this.pushLog(`[mock] update check: ${hasNewer ? `v${version} available` : "up to date"}`);
+    return clone(info);
+  }
+
+  async updateInstall(): Promise<void> {
+    if (this.updateInstalling) {
+      throw makeError("UPDATE_BUSY", "正在更新中，请稍候。");
+    }
+    if (this.updateCurrentVersion !== MOCK_CURRENT_VERSION) {
+      throw makeError("UPDATE_NOT_AVAILABLE", "当前已是最新版本。");
+    }
+    this.updateInstalling = true;
+    this.updateCancelRequested = false;
+    const version = MOCK_NEXT_VERSION;
+    const total = 45_000_000;
+    try {
+      this.emitUpdate({ stage: "downloading", version, downloaded: 0, total, percent: 0 });
+      const steps = 30;
+      for (let step = 1; step <= steps; step += 1) {
+        await delay(80);
+        if (this.updateCancelRequested) {
+          this.emitUpdate({
+            stage: "cancelled",
+            version,
+            downloaded: Math.round((total * (step - 1)) / steps),
+            total,
+            percent: null,
+          });
+          throw makeError("UPDATE_CANCELLED", "已取消下载更新。");
+        }
+        const downloaded = Math.round((total * step) / steps);
+        this.emitUpdate({
+          stage: "downloading",
+          version,
+          downloaded,
+          total,
+          percent: (downloaded / total) * 100,
+        });
+      }
+      this.emitUpdate({ stage: "verifying", version, downloaded: total, total, percent: 100 });
+      await delay(650);
+      this.emitUpdate({ stage: "installing", version, downloaded: total, total, percent: 100 });
+      await delay(750);
+      const checkedAt = Date.now();
+      this.updateCurrentVersion = version;
+      this.updatePrefs = {
+        ...this.updatePrefs,
+        skippedVersion: null,
+        lastCheckAt: checkedAt,
+        lastSeenVersion: version,
+        cached: {
+          checkedAt,
+          info: {
+            currentVersion: version,
+            version,
+            available: false,
+            skipped: false,
+            notes: null,
+            pubDate: null,
+            size: null,
+            platform: "desktop",
+            installKind: "installer",
+            downloadUrl: null,
+            releaseUrl: MOCK_RELEASE_URL,
+            checkedAt,
+            fromCache: false,
+          },
+        },
+      };
+      this.saveUpdatePrefs();
+      this.pushLog(`[mock] update ${version} installed`);
+    } finally {
+      this.updateInstalling = false;
+    }
+  }
+
+  updateCancel(): void {
+    if (this.updateInstalling) this.updateCancelRequested = true;
+  }
+
+  async updateSetPrefs(prefs: {
+    autoCheck: boolean;
+    skippedVersion: string | null;
+  }): Promise<UpdatePrefs> {
+    await delay(40);
+    const skipped = prefs.skippedVersion?.trim() ? prefs.skippedVersion.trim() : null;
+    this.updatePrefs = {
+      ...this.updatePrefs,
+      autoCheck: prefs.autoCheck,
+      skippedVersion: skipped,
+    };
+    if (this.updatePrefs.cached) {
+      this.updatePrefs.cached = {
+        ...this.updatePrefs.cached,
+        info: {
+          ...this.updatePrefs.cached.info,
+          skipped: skipped === this.updatePrefs.cached.info.version,
+        },
+      };
+    }
+    this.saveUpdatePrefs();
+    return clone(this.updatePrefs);
   }
 
   async bootstrap(): Promise<BootstrapPayload> {

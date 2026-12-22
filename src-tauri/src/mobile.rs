@@ -177,6 +177,14 @@ pub async fn set_immersive<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Res
         .map(|_| ())
 }
 
+/// Hands a downloaded APK to the Android package installer (asks the user to
+/// grant "install unknown apps" first when needed).
+pub async fn install_update_apk<R: Runtime>(app: &AppHandle<R>, path: String) -> Result<(), String> {
+    platform_call::<R, serde_json::Value>(app, "installUpdateApk", FilePathArgs { path })
+        .await
+        .map(|_| ())
+}
+
 struct NotifyState {
     last_key: String,
     last_sent: Instant,

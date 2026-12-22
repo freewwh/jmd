@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import {
   ArrowClockwise,
+  ArrowSquareOut,
   BookOpen,
+  CheckCircle,
+  CircleNotch,
+  CloudArrowDown,
   Cpu,
   Desktop,
   DownloadSimple,
@@ -9,22 +13,25 @@ import {
   FileZip,
   Folder,
   FolderOpen,
+  Info,
   Minus,
   Moon,
   Palette,
   Plus,
   ShieldCheck,
+  Sparkle,
   Sun,
   Terminal,
   WarningCircle,
 } from "@phosphor-icons/react";
 
 import type { AppSettings, ClientImpl, EngineStatus, ImageFormat, NamingPreset, PageKey, PdfLayout, ProxyMode, ThemeMode } from "../lib/types";
+import type { Updater } from "../lib/useUpdater";
 import { clamp, cx, toApiError } from "../lib/format";
 import { pickFolder } from "../lib/api";
 import { isAndroid } from "../lib/platform";
 import { PageHeader } from "./PageHeader";
-import { Badge, Button, Field, IconButton, SegmentedControl, Switch } from "./ui";
+import { Badge, Button, Field, IconButton, ProgressBar, SegmentedControl, Switch } from "./ui";
 
 const PATH_PREVIEWS: Record<NamingPreset, string> = {
   title: "下载目录 / [JM123456] 作品标题 / 01-章节标题 / 图片",
@@ -40,6 +47,8 @@ export function SettingsPage({
   onRestartEngine,
   restarting,
   onNavigate,
+  updater,
+  hasActiveTasks,
 }: {
   settings: AppSettings;
   engine: EngineStatus;
@@ -49,6 +58,8 @@ export function SettingsPage({
   onRestartEngine: () => void;
   restarting: boolean;
   onNavigate: (page: PageKey) => void;
+  updater: Updater;
+  hasActiveTasks: boolean;
 }) {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
@@ -391,6 +402,21 @@ export function SettingsPage({
         </Field>
       </section>
 
+      <section className="card settings-section" aria-labelledby="settings-update-title">
+        <div className="settings-head">
+          <span className="settings-icon" aria-hidden="true">
+            <CloudArrowDown size={20} />
+          </span>
+          <div>
+            <h2 className="settings-title" id="settings-update-title">
+              应用更新
+            </h2>
+            <p className="settings-desc">从 GitHub Releases 检查新版本；只有你确认后才会下载和安装。</p>
+          </div>
+        </div>
+        <UpdatePanel updater={updater} tasksBusy={hasActiveTasks} />
+      </section>
+
       <section className="card settings-section" aria-labelledby="settings-about-title">
         <div className="settings-head">
           <span className="settings-icon" aria-hidden="true">
@@ -472,6 +498,305 @@ export function SettingsPage({
             保存设置
           </Button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function formatDateTime(value: string | number | null): string {
+  if (!value) return "";
+  const date = typeof value === "number" ? new Date(value) : new Date(value);
+  if (Number.isNaN(date.getTime())) return typeof value === "string" ? value : "";
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function UpdatePanel({ updater, tasksBusy }: { updater: Updater; tasksBusy: boolean }) {
+  const {
+    info,
+    currentVersion,
+    platform,
+    installKind,
+    autoCheck,
+    checking,
+    checkError,
+    installing,
+    cancelling,
+    progress,
+    installError,
+    launchHint,
+    check,
+    install,
+    cancel,
+    skip,
+    unskip,
+    setAutoCheck,
+    openReleasePage,
+  } = updater;
+
+  const version = currentVersion || info?.currentVersion || "—";
+  const androidPlatform = platform === "android";
+  const portable = installKind === "portable";
+  const available = Boolean(info?.available);
+  const checkButton = (
+    <Button
+      size="sm"
+      variant="secondary"
+      icon={<ArrowClockwise size={15} />}
+      loading={checking}
+      disabled={installing}
+      onClick={() => void check(true)}
+    >
+      检查更新
+    </Button>
+  );
+  const releaseButton = (
+    <Button
+      size="sm"
+      variant="ghost"
+      icon={<ArrowSquareOut size={15} />}
+      onClick={() => void openReleasePage()}
+    >
+      打开发布页
+    </Button>
+  );
+
+  return (
+    <div className="update-panel">
+      <div className="update-overview">
+        <div className="update-version-block">
+          <span className="update-version-label">当前版本</span>
+          <strong className="update-version-value">v{version}</strong>
+        </div>
+        {available && info ? (
+          <>
+            <span className="update-version-arrow" aria-hidden="true">
+              →
+            </span>
+            <div className="update-version-block is-new">
+              <span className="update-version-label">最新版本</span>
+              <strong className="update-version-value">v{info.version}</strong>
+            </div>
+          </>
+        ) : null}
+        <div className="update-overview-side">
+          {installing ? (
+            <Badge tone="info" icon={<CircleNotch size={12} className="icon spin" />}>
+              正在更新
+            </Badge>
+          ) : launchHint !== "none" ? (
+            <Badge tone="success" icon={<CheckCircle size={12} />}>
+              已启动安装
+            </Badge>
+          ) : available && info?.skipped ? (
+            <Badge tone="neutral">已跳过</Badge>
+          ) : available ? (
+            <Badge tone="accent" icon={<Sparkle size={12} />}>
+              有新版本
+            </Badge>
+          ) : info ? (
+            <Badge tone="success" icon={<CheckCircle size={12} />}>
+              已是最新
+            </Badge>
+          ) : (
+            <Badge tone="neutral">未检查</Badge>
+          )}
+        </div>
+      </div>
+
+      {installing && progress ? (
+        <div className="update-progress" role="status" aria-live="polite">
+          <div className="update-progress-head">
+            <span className="update-progress-label">
+              {progress.stage === "downloading"
+                ? `正在下载 v${progress.version}…`
+                : progress.stage === "verifying"
+                  ? "正在校验更新包…"
+                  : `正在${androidPlatform ? "调起系统安装器" : "启动安装程序"}…`}
+            </span>
+            <span className="update-progress-value">
+              {progress.stage === "downloading"
+                ? progress.percent != null
+                  ? `${Math.round(progress.percent)}%`
+                  : formatBytes(progress.downloaded)
+                : "100%"}
+            </span>
+          </div>
+          <ProgressBar
+            value={progress.percent ?? (progress.stage === "downloading" ? 0 : 100)}
+            size="sm"
+            tone="accent"
+            label="更新进度"
+          />
+          <div className="update-progress-foot">
+            <span className="update-progress-meta">
+              {progress.total
+                ? `${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}`
+                : progress.downloaded > 0
+                  ? formatBytes(progress.downloaded)
+                  : "请稍候…"}
+              {progress.stage === "downloading" ? " · 下载完成后会自动校验并安装" : ""}
+            </span>
+            {progress.stage === "downloading" ? (
+              <Button size="sm" variant="secondary" loading={cancelling} onClick={() => void cancel()}>
+                取消下载
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : launchHint !== "none" ? (
+        <div className="update-result is-success" role="status">
+          <CheckCircle size={18} aria-hidden="true" />
+          <div className="update-result-body">
+            <p className="update-result-title">
+              {launchHint === "android-installer" ? "已调起系统安装器" : "安装程序已启动"}
+            </p>
+            <p className="update-result-text">
+              {launchHint === "android-installer"
+                ? "请在系统安装界面按提示完成安装，安装完成后重新打开应用即可。若未看到安装界面，可点击下方“重新调起安装器”（已校验的安装包会直接复用）。"
+                : "应用即将退出并自动完成更新；若长时间没有退出，请手动关闭应用并重新打开。"}
+            </p>
+            <div className="update-actions">
+              {launchHint === "android-installer" ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={<CloudArrowDown size={15} />}
+                  onClick={() => void install()}
+                >
+                  重新调起安装器
+                </Button>
+              ) : null}
+              {releaseButton}
+            </div>
+          </div>
+        </div>
+      ) : available && info ? (
+        <div className="update-detail">
+          <div className="update-meta">
+            <span>v{info.version}</span>
+            {info.pubDate ? <span>发布于 {formatDateTime(info.pubDate)}</span> : null}
+            {info.size ? <span>安装包约 {formatBytes(info.size)}</span> : null}
+            {info.fromCache ? <span>缓存结果</span> : null}
+          </div>
+          {info.notes ? (
+            <div className="update-notes">
+              <p className="update-notes-title">更新说明</p>
+              <div className="update-notes-body">{info.notes}</div>
+            </div>
+          ) : null}
+          {info.skipped ? (
+            <p className="update-hint">
+              <Info size={15} aria-hidden="true" />
+              <span>已跳过此版本，自动检查不会再提醒。</span>
+              <button type="button" className="link-btn" onClick={() => void unskip()}>
+                恢复提醒
+              </button>
+            </p>
+          ) : null}
+          <p className="update-hint">
+            <Info size={15} aria-hidden="true" />
+            <span>
+              {portable
+                ? "便携版不支持应用内自动更新，请前往发布页下载新版压缩包，解压覆盖到当前目录即可（数据会保留）。"
+                : androidPlatform
+                  ? "将下载 APK 并调起系统安装器；首次使用需在系统提示中允许“安装未知应用”。"
+                  : "将下载安装包并启动安装程序；安装期间应用会自动关闭，完成后自动重新打开。"}
+            </span>
+          </p>
+          {tasksBusy && !portable ? (
+            <p className="update-hint is-warning">
+              <WarningCircle size={15} aria-hidden="true" />
+              <span>有下载任务正在进行或排队中，请等待完成或取消后再更新。</span>
+            </p>
+          ) : null}
+          <div className="update-actions">
+            {portable ? (
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<ArrowSquareOut size={15} />}
+                onClick={() => void openReleasePage()}
+              >
+                前往发布页下载
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<CloudArrowDown size={15} />}
+                disabled={tasksBusy}
+                onClick={() => void install()}
+              >
+                {androidPlatform ? "下载并安装更新" : "立即更新"}
+              </Button>
+            )}
+            {checkButton}
+            {!portable && !info.skipped ? (
+              <Button size="sm" variant="ghost" onClick={() => void skip()}>
+                跳过此版本
+              </Button>
+            ) : null}
+            {portable ? null : releaseButton}
+          </div>
+        </div>
+      ) : (
+        <div className="update-detail">
+          <p className="update-status-line">
+            {info
+              ? `当前已是最新版本${info.checkedAt ? `，上次检查：${formatDateTime(info.checkedAt)}` : ""}。`
+              : "尚未检查更新。点击“检查更新”获取最新版本信息。"}
+          </p>
+          <div className="update-actions">
+            {info ? checkButton : (
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<ArrowClockwise size={15} />}
+                loading={checking}
+                onClick={() => void check(true)}
+              >
+                检查更新
+              </Button>
+            )}
+            {releaseButton}
+          </div>
+        </div>
+      )}
+
+      {!installing && launchHint === "none" ? (
+        <>
+          {checkError ? (
+            <p className="form-error" role="alert">
+              <WarningCircle size={15} />
+              {checkError}
+            </p>
+          ) : null}
+          {installError ? (
+            <p className="form-error" role="alert">
+              <WarningCircle size={15} />
+              {installError.message}
+            </p>
+          ) : null}
+        </>
+      ) : null}
+
+      <div className="update-prefs">
+        <Switch
+          checked={autoCheck}
+          onChange={(checked) => void setAutoCheck(checked)}
+          label="自动检查更新"
+          description="启动后静默检查，并每 12 小时检查一次；发现新版本只在侧栏和设置页显示提示，不会自动下载或安装。"
+        />
+        <p className="update-footnote">
+          更新包来自 GitHub Releases（freewwh/jmd），桌面端安装包与安卓 APK 均经过签名或 SHA-256 校验；如自动更新失败，可前往发布页手动下载。
+        </p>
       </div>
     </div>
   );

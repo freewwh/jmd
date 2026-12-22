@@ -4,6 +4,7 @@ import { CircleNotch, WarningCircle } from "@phosphor-icons/react";
 
 import * as api from "./lib/api";
 import { registerBackHandler } from "./lib/platform";
+import { useUpdater } from "./lib/useUpdater";
 import type {
   AlbumPreview,
   AlbumSearchItem,
@@ -200,6 +201,14 @@ export default function App() {
   }, [tasks]);
   const activeCount = tasks.filter((task) => isActiveStatus(task.status)).length;
   const queuedCount = tasks.filter((task) => task.status === "queued").length;
+  const hasActiveTasks = activeCount + queuedCount > 0;
+
+  const updater = useUpdater({
+    ready: !booting && !bootError && Boolean(settings),
+    noticeAccepted: Boolean(settings?.acceptedNotice),
+    hasActiveTasks,
+    pushToast,
+  });
 
   const handleInputChange = (value: string) => {
     setInput(value);
@@ -463,6 +472,7 @@ export default function App() {
         engine={engine}
         activeCount={activeCount}
         queuedCount={queuedCount}
+        hasUpdate={updater.hasUpdate}
         onRestartEngine={handleRestartEngine}
         restarting={restarting}
       />
@@ -545,6 +555,8 @@ export default function App() {
               onRestartEngine={handleRestartEngine}
               restarting={restarting}
               onNavigate={setPage}
+              updater={updater}
+              hasActiveTasks={hasActiveTasks}
             />
           ) : (
             <LogsPage

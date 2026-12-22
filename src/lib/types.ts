@@ -248,3 +248,54 @@ export type ToastItem = {
   title: string;
   message?: string;
 };
+
+export type UpdatePlatform = "desktop" | "android";
+
+export type UpdateInstallKind = "installer" | "portable" | "apk";
+
+export type UpdateInfo = {
+  currentVersion: string;
+  version: string;
+  available: boolean;
+  skipped: boolean;
+  notes: string | null;
+  pubDate: string | null;
+  size: number | null;
+  platform: UpdatePlatform;
+  installKind: UpdateInstallKind;
+  downloadUrl: string | null;
+  releaseUrl: string;
+  checkedAt: number;
+  fromCache: boolean;
+};
+
+export type UpdatePrefs = {
+  autoCheck: boolean;
+  skippedVersion: string | null;
+  lastCheckAt: number | null;
+  lastSeenVersion: string | null;
+  cached?: {
+    checkedAt: number;
+    info: UpdateInfo;
+  } | null;
+};
+
+export type UpdateState = {
+  currentVersion: string;
+  prefs: UpdatePrefs;
+  cached: UpdateInfo | null;
+  justUpdatedFrom: string | null;
+  platform: UpdatePlatform;
+  installKind: UpdateInstallKind;
+  releaseUrl: string;
+};
+
+export type UpdateStage = "downloading" | "verifying" | "installing" | "cancelled";
+
+export type UpdateProgress = {
+  stage: UpdateStage;
+  version: string;
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
+};

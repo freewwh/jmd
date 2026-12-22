@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -156,6 +157,55 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(result)
       } catch (error: Exception) {
         invoke.reject("无法导出到系统下载目录：${error.message}", error)
+      }
+    }
+  }
+
+  @Command
+  fun installUpdateApk(invoke: Invoke) {
+    val args = invoke.parseArgs(FilePathArgs::class.java)
+    val file = File(args.path)
+    if (!file.isFile) {
+      invoke.reject("更新包不存在，请重新下载。")
+      return
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+      !activity.packageManager.canRequestPackageInstalls()
+    ) {
+      activity.runOnUiThread {
+        try {
+          val settings = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${activity.packageName}"),
+          ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+          activity.startActivity(settings)
+          invoke.reject("请在系统设置中允许“安装未知应用”，然后返回重试。")
+        } catch (error: Exception) {
+          invoke.reject("无法打开安装权限设置：${error.message}", error)
+        }
+      }
+      return
+    }
+    val uri = try {
+      FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
+    } catch (error: IllegalArgumentException) {
+      invoke.reject("无法访问更新包：${error.message}", error)
+      return
+    }
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+      setDataAndType(uri, "application/vnd.android.package-archive")
+      clipData = ClipData.newUri(activity.contentResolver, file.name, uri)
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+      putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+    }
+    activity.runOnUiThread {
+      try {
+        activity.startActivity(intent)
+        invoke.resolve()
+      } catch (error: ActivityNotFoundException) {
+        invoke.reject("没有可用的系统安装器，请前往发布页手动下载。", error)
+      } catch (error: Exception) {
+        invoke.reject("无法启动系统安装器：${error.message}", error)
       }
     }
   }

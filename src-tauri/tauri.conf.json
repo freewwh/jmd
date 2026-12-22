@@ -55,6 +55,18 @@
         "languages": ["SimpChinese"],
         "displayLanguageSelector": false
       }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFBOTE3RkQ2MjA3NDZDRjUKUldUMWJIUWcxbitScXFWeENKKzdSSWhUbVRQbjlhU28yMC9jVXY3MzJWa3ZPcHM0SE10SXArYzkK",
+      "endpoints": [
+        "https://github.com/freewwh/jmd/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

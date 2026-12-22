@@ -5,6 +5,7 @@ mod library;
 mod mobile;
 mod models;
 mod state;
+mod update;
 
 use std::sync::Arc;
 
@@ -38,6 +39,8 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init());
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     #[cfg(target_os = "android")]
     let builder = builder
         .plugin(mobile::init())
@@ -72,6 +75,11 @@ pub fn run() {
             commands::library_archive_chapters,
             commands::album_local_status,
             commands::read_image_file,
+            update::update_get_state,
+            update::update_check,
+            update::update_install,
+            update::update_cancel,
+            update::update_set_prefs,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

@@ -31,6 +31,7 @@ export function Sidebar({
   engine,
   activeCount,
   queuedCount,
+  hasUpdate,
   onRestartEngine,
   restarting,
 }: {
@@ -39,6 +40,7 @@ export function Sidebar({
   engine: EngineStatus;
   activeCount: number;
   queuedCount: number;
+  hasUpdate: boolean;
   onRestartEngine: () => void;
   restarting: boolean;
 }) {
@@ -104,6 +106,9 @@ export function Sidebar({
                 <span className="nav-count" aria-label={`${activeCount + queuedCount} 个任务`}>
                   {activeCount + queuedCount}
                 </span>
+              ) : null}
+              {item.key === "settings" && hasUpdate ? (
+                <span className="nav-dot" role="status" aria-label="有可用更新" title="有可用更新" />
               ) : null}
             </button>
           );
