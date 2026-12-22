@@ -170,7 +170,20 @@ JMComic Desk_0.1.0_x64-portable/
 
 ## 更新应用与保留数据
 
-下载的新版安装包 / 便携包只会替换程序本体，**不会删除已下载的漫画、任务记录或设置**。两种版本的更新方式如下。
+下载的新版安装包 / 便携包只会替换程序本体，**不会删除已下载的漫画、任务记录或设置**。
+
+### 应用内更新
+
+设置页的「应用更新」面板提供应用内检查与安装，检查走 GitHub Releases 的静态清单（`https://github.com/freewwh/jmd/releases/latest/download/latest.json` / `android-latest.json`），不调用 GitHub API，也不需要登录或 Token：
+
+- **检查节奏**：启动后约 3.5 秒静默检查一次，之后每 12 小时检查一次；也可以在面板中点击「检查更新」。发现新版本时只在侧栏「设置」显示提示点，**不会自动下载或安装**；自动检查失败不会打扰（不弹错误提示）。
+- **桌面安装版**：点击「立即更新」后才会下载安装包、校验 Tauri updater 签名并启动安装程序（被动模式，自动完成覆盖安装并重启应用）。有正在下载 / 导出或排队中的任务时会拦截更新，避免中断任务。
+- **桌面便携版**（exe 同目录存在 `portable.flag`）：可以检查更新，但不会自动覆盖程序文件；面板会提示前往发布页手动下载新版 zip，再按下方「便携版」步骤覆盖。
+- **安卓版**：点击「下载并安装更新」后应用内下载清单指向的 APK 并校验 SHA-256，完成后调起系统安装器；首次使用需要按引导允许「安装未知应用」。下载过程显示进度并支持取消，取消后已下载并校验过的 APK 会在下次重试时直接复用。
+- **跳过与开关**：可跳过某个版本（有更新时仍可「恢复提醒」），也可在面板底部关闭自动检查。更新偏好与最近一次检查缓存保存在数据目录的 `update.json`。
+- 更新完成后的首次启动会提示「已更新到 vX」。所有更新均保留原有设置、任务记录、书架与已下载文件。
+
+以下为手动更新步骤（便携版收到提示后按此操作，或任何版本需要手动升级时使用）。
 
 ### 便携版：原地覆盖程序文件（推荐）
 
@@ -215,12 +228,27 @@ JMComic Desk_0.1.0_x64-portable/
 
 ## 持续集成与发布（GitHub Actions）
 
-仓库内置两条工作流，无需配置任何 Secret，使用 GitHub 自动提供的 `GITHUB_TOKEN`：
+仓库内置两条工作流，使用 GitHub 自动提供的 `GITHUB_TOKEN`；发布工作流额外需要仓库 Secrets（见下方）：
 
 | 工作流 | 触发条件 | 做什么 |
 | --- | --- | --- |
 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | push 到 `main`、Pull Request、手动 | 前端：版本同步校验 → `npm run typecheck` → `npm run build`；引擎：Python 3.13 跑 `unittest`；Rust：`cargo check --locked` |
-| [`.github/workflows/release.yml`](.github/workflows/release.yml) | 推送 `v*.*.*` 标签（手动触发只出构建产物，不发版） | 校验标签与 `package.json` 版本一致 → 打包并自检引擎 → `tauri build` 生成 NSIS 安装包 → 组装便携 zip → 上传构建产物 → 创建 GitHub Release 并附上安装包、便携包与 `SHA256SUMS.txt`，自动生成 Release Notes |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) | 推送 `v*.*.*` 标签（手动触发只出构建产物，不发版） | 校验标签与 `package.json` 版本一致 → **Windows**：打包并自检引擎 → `tauri build` 生成 NSIS 安装包与 updater 签名（`*-setup.exe.sig`）→ 组装便携 zip → 生成 `latest.json`；**Android arm64**：配置签名 → `tauri android build --apk` → 校验 APK 签名 → 生成 `android-latest.json`；**发布**：汇总全部产物并写 `SHA256SUMS.txt` → 先建 draft 上传再正式发布（`--latest`） |
+
+### 发布工作流所需的 Secrets
+
+在仓库 Settings → Secrets and variables → Actions 中配置：
+
+| Secret | 说明 |
+| --- | --- |
+| `TAURI_SIGNING_PRIVATE_KEY` | Tauri updater 的 minisign 私钥（`tauri signer generate` 生成；桌面构建用于产出 `*-setup.exe.sig`） |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 上述私钥的密码 |
+| `ANDROID_KEYSTORE_BASE64` | 安卓 release keystore（`.jks`）的 base64 内容（`base64 -w0 jmcomic-desk-release.jks`） |
+| `ANDROID_KEYSTORE_PASSWORD` | keystore 密码 |
+| `ANDROID_KEY_ALIAS` | 可选，默认 `jmcomic-desk` |
+| `ANDROID_KEY_PASSWORD` | 可选，默认与 `ANDROID_KEYSTORE_PASSWORD` 相同 |
+
+桌面端 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey` 必须与私钥成对；更换密钥后已安装的旧版本将无法验证新版本的更新包。发布时先创建 draft Release 上传全部产物再正式发布，`releases/latest/download/latest.json` 与 `android-latest.json` 只在全部资产就绪后才可见，避免客户端拿到不完整的更新清单。
 
 ### 发布新版本
 
@@ -245,7 +273,7 @@ npm run release:major   # 0.1.0 -> 1.0.0（不兼容变更）
 
 版本变更记录见 [`CHANGELOG.md`](CHANGELOG.md)。发布前先在 `CHANGELOG.md` 顶部补充本次版本的变更摘要。
 
-脚本会依次：`npm version` 更新 `package.json` / `package-lock.json` → 同步其余清单 → 提交 `chore(release): vX.Y.Z` → 创建附注标签 `vX.Y.Z` → 推送提交与标签。标签推送后 `Release` 工作流自动构建并发布，发布页即出现安装包与便携包。
+脚本会依次：`npm version` 更新 `package.json` / `package-lock.json` → 同步其余清单 → 提交 `chore(release): vX.Y.Z` → 创建附注标签 `vX.Y.Z` → 推送提交与标签。标签推送后 `Release` 工作流自动构建并发布，发布页会出现 Windows 安装包 / 便携包、安卓 arm64 APK、更新清单（`latest.json`、`android-latest.json`）与 `SHA256SUMS.txt`。
 
 - `node scripts/release.mjs patch --dry-run`：只预览目标版本，不写文件。
 - `node scripts/release.mjs patch --no-push`：只在本地提交并打标签，稍后手动 `git push origin main --follow-tags`。
@@ -256,7 +284,7 @@ npm run release:major   # 0.1.0 -> 1.0.0（不兼容变更）
 
 | 内容 | 安装版位置 | 便携版位置（exe 同目录存在 `portable.flag`） |
 | --- | --- | --- |
-| 设置、任务记录 | `%APPDATA%\com.jmcomic.desktop`（`settings.json` / `tasks.json`） | `data/` |
+| 设置、任务记录、更新偏好 | `%APPDATA%\com.jmcomic.desktop`（`settings.json` / `tasks.json` / `update.json`） | `data/` |
 | 封面缓存、日志 | 系统应用缓存 / 日志目录 | `cache/`、`logs/` |
 | 归档阅读缓存 | 系统应用缓存目录下的 `reader/`（ZIP / EPUB 解压出的图片，按文件大小与修改时间复用） | `cache/reader/` |
 | 默认下载目录 | 用户「下载」目录下的 `JMComic Desk`（可在设置中修改） | `downloads/` |

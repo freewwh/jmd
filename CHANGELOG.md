@@ -2,6 +2,23 @@
 
 本文件记录 JMComic Desk 各版本的主要变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 新增
+
+- **应用内更新（桌面端 / 安卓端）**：设置页新增「应用更新」面板，从 GitHub Releases 静态清单检查新版本（启动后静默检查、每 12 小时一次，也可手动检查），发现更新只在侧栏「设置」显示提示点，不会自动下载或安装。
+  - 桌面安装版：点击「立即更新」后下载、校验签名并调起 NSIS 安装程序（被动模式，自动完成并重启）；有活动或排队任务时拦截更新；更新后首次启动提示「已更新到 vX」。
+  - 桌面便携版：可检查更新，但提示前往发布页手动下载 zip。
+  - 安卓版：应用内下载 APK、校验 SHA-256 后调起系统安装器（首次需允许「安装未知应用」），支持进度显示、取消下载与复用已校验安装包。
+  - 支持跳过版本 / 恢复提醒、关闭自动检查；更新偏好与检查缓存保存在数据目录的 `update.json`。
+- **安卓构建与发布**：Release 工作流新增 Android arm64 构建（Chaquopy 引擎内嵌、release 签名、`apksigner` 校验），产出 `jmd-v<version>-arm64.apk` 与 `android-latest.json`。
+
+### 构建与发布
+
+- 桌面构建启用 Tauri updater 签名产物（`*-setup.exe.sig`），`scripts/release-manifests.mjs` 根据安装包签名与 APK 生成 `latest.json` / `android-latest.json`。
+- 发布流程改为先创建 draft Release 上传全部产物（含 `SHA256SUMS.txt`）再正式发布，避免更新清单指向尚未上传完成的 Release。
+- 新增发布所需 Secrets 说明（updater 签名私钥、安卓 keystore），见 README「持续集成与发布」。
+
 ## [0.1.1] - 2026-12-20
 
 自 `v0.1.0` 以来的全部未发布变动汇总。

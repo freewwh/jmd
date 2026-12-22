@@ -3,6 +3,14 @@ name: Release
 # Push a version tag (e.g. `v0.1.1`) to build and publish a GitHub Release.
 # Manual runs (workflow_dispatch) build and upload artifacts only; they do not
 # publish a release because there is no tag to attach it to.
+#
+# Required repository secrets:
+#   TAURI_SIGNING_PRIVATE_KEY           minisign private key for desktop updates
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  password of the minisign private key
+#   ANDROID_KEYSTORE_BASE64             base64 of the release keystore (.jks)
+#   ANDROID_KEYSTORE_PASSWORD           keystore / key password
+#   ANDROID_KEY_ALIAS                   optional, defaults to `jmcomic-desk`
+#   ANDROID_KEY_PASSWORD                optional, defaults to the store password
 
 on:
   push:
@@ -64,19 +72,36 @@ jobs:
       - name: Build and smoke-test engine sidecar
         run: python engine/build_engine.py
 
-      - name: Build Tauri app (NSIS installer)
+      - name: Verify updater signing secrets
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ] || [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD secrets are required"
+            exit 1
+          fi
+
+      - name: Build Tauri app (NSIS installer + updater signature)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri build
 
       - name: Package portable zip
         run: python scripts/package_portable.py
 
-      - name: Collect release assets
+      - name: Collect release assets and updater manifest
         shell: bash
         run: |
           mkdir -p release-assets
-          cp src-tauri/target/release/bundle/nsis/*-setup.exe release-assets/
+          SETUP=$(ls src-tauri/target/release/bundle/nsis/*-setup.exe | head -n 1)
+          test -f "$SETUP.sig"
+          cp "$SETUP" release-assets/
+          cp "$SETUP.sig" release-assets/
           cp release/*-portable.zip release-assets/
-          (cd release-assets && sha256sum *-setup.exe *-portable.zip > SHA256SUMS.txt)
+          node scripts/release-manifests.mjs --out release-assets --windows-installer "$SETUP"
           ls -lh release-assets
 
       - name: Upload workflow artifacts
@@ -86,10 +111,154 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  android-arm64:
+    name: Build Android arm64 release
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      NDK_VERSION: "29.0.14206865"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
         with:
-          files: release-assets/*
-          generate_release_notes: true
-          fail_on_unmatched_files: true
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: android-arm64
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "platform-tools" "ndk;${NDK_VERSION}"
+
+      - name: Verify tag matches package.json version
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "Release version: $VERSION"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "v$VERSION" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version v$VERSION"
+            exit 1
+          fi
+          node scripts/sync-version.mjs --check
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Configure release signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets are required"
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          ALIAS="${ANDROID_KEY_ALIAS:-jmcomic-desk}"
+          PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+          cat > src-tauri/gen/android/keystore.properties <<EOF
+          storeFile=$RUNNER_TEMP/release.jks
+          keyAlias=$ALIAS
+          password=$PASS
+          EOF
+          echo "Signing configured for alias $ALIAS"
+
+      - name: Build release APK (arm64)
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export ANDROID_NDK_HOME="$NDK_HOME"
+          env -u PYTHONPATH CI=true npx tauri android build --apk --target aarch64
+
+      - name: Collect release assets and updater manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "app-universal-release.apk" | head -n 1)
+          if [ -z "$APK" ]; then
+            echo "::error::release APK not found"
+            exit 1
+          fi
+          mkdir -p release-assets
+          ASSET="jmd-v${VERSION}-arm64.apk"
+          cp "$APK" "release-assets/$ASSET"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -n 1)
+          "$APKSIGNER" verify --verbose "release-assets/$ASSET" | head -n 12
+          node scripts/release-manifests.mjs \
+            --out release-assets \
+            --android-apk "release-assets/$ASSET" \
+            --android-asset-name "$ASSET"
+          ls -lh release-assets
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64-${{ github.ref_name }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows-x64, android-arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Flatten artifacts and write checksums
+        run: |
+          mkdir -p release-assets
+          find artifacts -type f -exec cp {} release-assets/ \;
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          for file in *; do
+            case "$file" in
+              SHA256SUMS*) continue ;;
+            esac
+            [ -f "$file" ] && sha256sum "$file" >> SHA256SUMS.txt
+          done
+          ls -lh
+
+      - name: Create draft release, upload assets, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # A draft release is invisible to `releases/latest`, so updater
+          # manifests never point at a release whose assets are half uploaded.
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --draft=false --latest
+          else
+            gh release create "$TAG" release-assets/* --draft --title "$TAG" --generate-notes
+            gh release edit "$TAG" --draft=false --latest
+          fi
+          echo "Published $TAG"
