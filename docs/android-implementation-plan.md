@@ -200,4 +200,7 @@ Android APK（单个应用进程）
     - 横屏 915x412：`--jm-safe-left=48.76px`、`--jm-safe-top=24px`，侧栏宽 204px、内容左 padding 72.76px、5 个导航项与引擎卡可见、`mainOverflowX=0`；侧栏 `brand` 不再截断；
     - 桌面回归：1280x800（`vite preview` + headless Chrome）侧栏 228px、桌面布局与样式无变化。
   - 说明：① APK 仍为 debug 构建（约 322MB），release 精简/签名留待 P7；② 状态栏遮罩在浅色主题取 `--color-bg`，深色主题随变量自动适配；③ 真机仍待复验（厂商 WebView 版本差异、手势与系统导航手势冲突）；④ 模拟器验证时注意 `src-tauri/gen/android/app/build` 为指向 `D:\Android\android-app-build` 的 junction，构建产物在 D 盘，磁盘紧张时需先清理回收站/旧 APK。
-- [ ] 开始 P7：构建/签名/CI（release APK arm64、keystore 签名、release.yml Android job、README/CHANGELOG、版本同步脚本核对、release 精简）
+- [ ] P7（进行中）：构建/签名/CI
+  - 已完成（等待用户真机测试确认）：本地 release keystore `D:/Android/keystore/jmcomic-desk-release.jks`（别名 `jmcomic-desk`，RSA 4096 / 10000 天；密码保存在仓库外 `D:/Android/keystore/.release_pw`，构建用 `src-tauri/gen/android/keystore.properties` 被 `gen/android/.gitignore` 忽略）；`app/build.gradle.kts` 增加条件签名配置（`keystore.properties` 存在时读取并绑定 release signingConfig，不存在时保持未签名以便 CI 注入）；`env -u PYTHONPATH CI=true npx tauri android build --apk --target aarch64` 产出 release APK `release/jmd-v0.1.1-arm64-release.apk`（45.0MB，arm64-v8a，versionName 0.1.1 / versionCode 1001，V2 签名，非 debuggable）。
+  - Release 冒烟（模拟器 API 36 x86_64 ARM 转译，卸载 debug 包后全新安装）：冷启动 + 通知权限 + 公告 → 首页“引擎就绪”（safe-area 生效）；解析 350234 成功、封面 WebP 加载；下载 50/50 完成（59s，通知进度正常、完成后移除）；书架 1 作品 / 50 页 / 7.4MB，阅读器打开、底部设置 sheet 正常；勾选 PDF 重新下载（跳过已有 50 张）生成 `[JM350234]董卓 上+下.pdf`；书架“导出到系统下载目录”成功写出公共 `Download/JMComic Desk/[...](2).pdf` 并弹 toast；logcat 无 FATAL/Traceback。体积构成：`lib/arm64-v8a` 17.2MB（Rust release `.so` 5.4MB、libpython 5.2MB 等）、`assets/chaquopy/requirements-common.imy` 16.0MB、stdlib 等约 6MB、`classes.dex` 1.5MB。
+  - 待办（用户测试确认后）：真机验证与优化项修复、`release.yml` Android job、README/CHANGELOG、版本同步脚本核对、最终签名发布与 tag。
