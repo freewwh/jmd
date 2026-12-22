@@ -2,19 +2,34 @@
 
 本文件记录 JMComic Desk 各版本的主要变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [0.2.0] - 2026-12-22
+
+本版本新增 Android 应用（arm64）与应用内更新，并带来阅读器缩放、移动端界面与发布流程的改进。
 
 ### 新增
 
+- **Android 应用（arm64，Android 7.0+）**：基于 Tauri 2 Android 构建的首个安卓版本，通过 Chaquopy 在应用内嵌 CPython 3.13 运行与桌面相同的 `jmcomic` 下载引擎，无需外部进程或 Python 环境。
+  - 功能与桌面端一致：作品解析 / 标题搜索、章节选择、顺序下载队列、原图 / JPG / PNG 格式与 PDF / EPUB / ZIP 导出（PDF 含章节书签）、本地书架、内置阅读器、删除管理与运行日志；使用应用专属下载目录（`Android/data/com.jmcomic.desktop/files/Download/JMComic Desk`），并支持导出到系统公共「下载」目录与分享导出文件。
+  - 移动端界面：窄屏底部 Tab 栏、安全区适配（状态栏 / 刘海 / 手势条）、竖屏与横屏自适应；下载台预览紧凑布局（封面与信息并排、章节双列、下载设置默认折叠）；阅读器设置改为底部 sheet，章节目录 / 页面总览 / 设置点击遮罩关闭。
+  - 触控手势：阅读器支持单指拖动平移、横向快滑翻页、双指捏合缩放、滚动模式缩放、轻点切换工具栏；下载任务卡片改为「打开阅读」，直接进入书架阅读器。
+  - 系统集成：前台下载服务与进度通知（Android 13+ 通知权限）、阅读常亮与沉浸式、系统返回键逐层关闭面板、导出文件通过 FileProvider 分享 / 打开。
+  - 兼容性处理：Chaquopy 的 Pillow 无 WebP 支持时按 RIFF/WEBP 魔数交给 Android `BitmapFactory` 解码；PDF 书签改用纯 Python `pypdf` 增量写入（桌面与安卓共用）。
 - **应用内更新（桌面端 / 安卓端）**：设置页新增「应用更新」面板，从 GitHub Releases 静态清单检查新版本（启动后静默检查、每 12 小时一次，也可手动检查），发现更新只在侧栏「设置」显示提示点，不会自动下载或安装。
   - 桌面安装版：点击「立即更新」后下载、校验签名并调起 NSIS 安装程序（被动模式，自动完成并重启）；有活动或排队任务时拦截更新；更新后首次启动提示「已更新到 vX」。
   - 桌面便携版：可检查更新，但提示前往发布页手动下载 zip。
   - 安卓版：应用内下载 APK、校验 SHA-256 后调起系统安装器（首次需允许「安装未知应用」），支持进度显示、取消下载与复用已校验安装包。
   - 支持跳过版本 / 恢复提醒、关闭自动检查；更新偏好与检查缓存保存在数据目录的 `update.json`。
-- **安卓构建与发布**：Release 工作流新增 Android arm64 构建（Chaquopy 引擎内嵌、release 签名、`apksigner` 校验），产出 `jmd-v<version>-arm64.apk` 与 `android-latest.json`。
+- **阅读器缩放增强**：`Ctrl + 滚轮`、`+` / `-` / `0` 与设置滑杆缩放同时适用于长条滚动与单页 / 双页模式，滚动模式放大后可横向滚动查看；安卓端滚动模式支持双指捏合缩放。
+- **阅读器操作优化**：章节目录 / 页面总览 / 设置面板支持点击空白遮罩关闭；切换章节后进度条与页码自动回到开头。
+
+### 修复
+
+- **封面比例异常**：修复书架、继续阅读与搜索结果的封面在 `aspect-ratio` 容器内被图片自身比例撑高的问题，统一改为固定比例容器加 `object-fit: cover`。
+- **安卓端封面下载**：修复 `jmcomic` 因缓存文件后缀无法识别而拒绝写入封面图片的问题。
 
 ### 构建与发布
 
+- Release 工作流新增 Android arm64 构建（Chaquopy 引擎内嵌、release 签名、`apksigner` 校验），产出 `jmd-v<version>-arm64.apk` 与 `android-latest.json`。
 - 桌面构建启用 Tauri updater 签名产物（`*-setup.exe.sig`），`scripts/release-manifests.mjs` 根据安装包签名与 APK 生成 `latest.json` / `android-latest.json`。
 - 发布流程改为先创建 draft Release 上传全部产物（含 `SHA256SUMS.txt`）再正式发布，避免更新清单指向尚未上传完成的 Release。
 - 新增发布所需 Secrets 说明（updater 签名私钥、安卓 keystore），见 README「持续集成与发布」。
@@ -67,5 +82,6 @@
 
 首个公开版本：作品解析、章节选择、顺序下载队列、原图 / JPG / PNG 格式、PDF / ZIP 导出、代理与主题设置、运行日志、CI/CD 工作流与 Windows 安装包 / 便携版发布流程。
 
+[0.2.0]: https://github.com/freewwh/jmd/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/freewwh/jmd/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/freewwh/jmd/releases/tag/v0.1.0

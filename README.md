@@ -1,6 +1,6 @@
 # JMComic Desk · 漫画下载台
 
-一个用 **Rust + Tauri 2** 构建的 Windows 桌面工具，内置由 [JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python)（`jmcomic`）驱动的 Python 引擎，用来解析作品、选择章节并把漫画整理为本地文件夹，可选导出 PDF（带章节书签目录）/ EPUB / ZIP。
+一个用 **Rust + Tauri 2** 构建的 Windows 桌面与 Android 漫画下载工具，内置由 [JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python)（`jmcomic`）驱动的 Python 引擎，用来解析作品、选择章节并把漫画整理为本地文件夹，可选导出 PDF（带章节书签目录）/ EPUB / ZIP。
 
 > 仅用于下载你拥有合法授权的内容。首次启动会显示成年人及合法使用声明。
 
@@ -28,6 +28,8 @@
 - **设置**：默认下载目录、命名规则（作品标题 / 编号）、客户端实现（`api` / `html`）、图片与章节并发数、代理（系统 / 关闭 / 自定义）、主题（跟随系统 / 浅色 / 深色）。
 - **运行日志**：实时引擎日志（最多 500 行）、自动滚动、复制、清空。
 - **界面**：Paper & Vermilion（纸页与朱砂）设计系统，明暗双主题、键盘可操作、模态框焦点约束、`prefers-reduced-motion` 支持。
+- **应用内更新**：设置页「应用更新」面板从 GitHub Releases 检查新版本；桌面安装版点击后下载、校验签名并启动安装程序，便携版提示前往发布页手动下载，安卓版应用内下载 APK 并调起系统安装器。详见[更新应用与保留数据](#更新应用与保留数据)。
+- **Android 应用**：同一套界面与引擎的 arm64 安卓版本（Android 7.0+），适配触控手势与安全区、后台下载通知、导出到系统下载目录与分享。详见 [Android 应用（APK）](#android-应用apk)。
 
 ## 与上游项目的关系
 
@@ -71,6 +73,7 @@
 ├─ src-tauri/              Tauri 应用（Rust）
 │  ├─ src/                 commands / state / engine / library / models
 │  ├─ icons/               应用图标（由 app-icon.svg 生成）
+│  ├─ gen/android/         Android 原生工程（Tauri 2 Android + Chaquopy + Kotlin 插件）
 │  └─ tauri.conf.json      窗口、打包与资源（engine/）
 ├─ engine/                 Python 引擎
 │  ├─ jm_bridge.py         JSONL sidecar 入口
@@ -128,7 +131,7 @@ cd src-tauri && cargo check       # Rust 编译检查
    npm run build:engine
    ```
 
-   脚本会调用 PyInstaller `onedir`，收集 `jmcomic`、`curl_cffi`（含 `curl_cffi.libs`）、`pikepdf`（含 `pikepdf.libs`），并以 `--mock` 启动冻结后的引擎验证 JSONL 握手。
+   脚本会调用 PyInstaller `onedir`，收集 `jmcomic`、`curl_cffi`（含 `curl_cffi.libs`）、`pypdf` 等依赖，并以 `--mock` 启动冻结后的引擎验证 JSONL 握手。
 
 3. 生成 NSIS 安装包：
 
@@ -148,10 +151,10 @@ cd src-tauri && cargo check       # Rust 编译检查
 
 ## 便携版（免安装，直接运行 exe）
 
-`release/JMComic Desk_0.1.0_x64-portable.zip` 解压到任意可写目录后，直接双击 `jmcomic-desk.exe` 即可使用，无需安装：
+`release/JMComic Desk_0.2.0_x64-portable.zip` 解压到任意可写目录后，直接双击 `jmcomic-desk.exe` 即可使用，无需安装：
 
 ```
-JMComic Desk_0.1.0_x64-portable/
+JMComic Desk_0.2.0_x64-portable/
 ├─ jmcomic-desk.exe      应用本体（内嵌前端资源）
 ├─ portable.flag         存在即启用便携模式（空标记文件）
 ├─ 使用说明.txt
@@ -167,6 +170,25 @@ JMComic Desk_0.1.0_x64-portable/
 - **便携模式**：exe 同目录存在 `portable.flag` 时，设置、任务、缓存、默认下载目录全部位于程序目录内，不写入 AppData /「下载」目录；删除 `portable.flag` 即恢复为系统用户目录存储。
 - **WebView2 依赖**：便携版不附带 WebView2 安装器，需要系统已安装 WebView2 Runtime（Windows 11 及新版 Windows 10 通常已自带；若窗口空白请先安装微软官方 WebView2 Runtime）。
 - 也可以直接取 `src-tauri/target/release/jmcomic-desk.exe` 与 `engine/` 目录自行组装便携版（是否带 `portable.flag` 决定数据存放位置）。
+
+## Android 应用（APK）
+
+Android 端与桌面端共用同一套 React 界面与 Python 引擎，通过 Chaquopy 在应用内嵌 CPython 3.13 运行 `jmcomic`，无需单独安装 Python。
+
+- **下载**：从 [GitHub Releases](https://github.com/freewwh/jmd/releases) 下载 `jmd-v<version>-arm64.apk`（约 45 MB，arm64-v8a，支持 Android 7.0 / API 24 及以上；当前仅提供 arm64 版本）。
+- **安装**：首次安装需按系统提示允许「安装未知应用」；应用使用固定的 release 签名，后续版本可直接覆盖安装。
+- **数据位置**：设置、任务、日志等保存在应用内部数据目录；默认下载目录为应用专属外部目录 `Android/data/com.jmcomic.desktop/files/Download/JMComic Desk`。卸载应用会一并删除该目录，重要文件请使用书架中的「导出到系统下载目录」或「分享」保存到公共目录。应用不申请存储权限，也不会访问其他目录。
+- **系统集成**：下载在带进度通知的前台服务中运行（Android 13+ 需允许通知）；阅读器支持常亮、沉浸式与返回键逐层关闭面板；导出文件可导出到公共「下载」目录（`Download/JMComic Desk/`）或通过系统分享发送给其他应用。
+- **更新**：在「设置 → 应用更新」中检查并下载新版本，校验 SHA-256 后调起系统安装器，详见下一节。
+- **本地构建**：需要 JDK 17、Android SDK Platform 37 / Build-Tools 37.0.0 / NDK 29.0.14206865，并配置 `JAVA_HOME`、`ANDROID_HOME`、`NDK_HOME`：
+
+  ```bash
+  # 签名配置：在 src-tauri/gen/android/keystore.properties 写入 storeFile / keyAlias / password
+  npx tauri android build --apk --target aarch64
+  # 输出：src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
+  ```
+
+  未提供 `keystore.properties` 时 release 构建不签名；CI 通过 Secrets 注入签名（见「发布工作流所需的 Secrets」）。首次修改原生工程前如缺少 Gradle 工程，可运行 `npx tauri android init` 重新生成。
 
 ## 更新应用与保留数据
 
@@ -187,7 +209,7 @@ JMComic Desk_0.1.0_x64-portable/
 
 ### 便携版：原地覆盖程序文件（推荐）
 
-便携版的数据都在程序目录里，且 `data/settings.json`、`data/tasks.json` 记录的是**绝对路径**（例如 `...\JMComic Desk_0.1.0_x64-portable\downloads`）。因此请保持程序目录路径不变，只替换程序文件：
+便携版的数据都在程序目录里，且 `data/settings.json`、`data/tasks.json` 记录的是**绝对路径**（例如 `...\JMComic Desk_0.2.0_x64-portable\downloads`）。因此请保持程序目录路径不变，只替换程序文件：
 
 1. 完全退出应用，确认任务队列没有正在下载 / 导出的任务（任务管理器中不再有 `jmcomic-desk.exe`）。
 2. 备份旧目录中的 `data/` 文件夹（只有 `settings.json` 与 `tasks.json`，几 KB）。
@@ -294,7 +316,7 @@ npm run release:major   # 0.1.0 -> 1.0.0（不兼容变更）
 
 ## 说明与限制
 
-- 首版以 **Windows** 为主；引擎入口与脚本按跨平台编写，但打包脚本与虚拟环境路径当前针对 Windows。
+- Windows 桌面端与 Android 端共用同一套前端与 Python 引擎；Android 端目前只提供 arm64 APK（未提供 x86_64 或 32 位版本），Windows 端的打包脚本与虚拟环境路径当前针对 Windows。
 - 解析与下载依赖 `jmcomic` 及其客户端实现，网络异常、域名切换、图片解密由该库处理；失败信息会经 `friendly_error` 转为中文提示。
 - 章节内部分图片失败时任务状态为「部分完成」，已成功的内容保留在本地。
 - 取消下载会停止后续请求，已写入磁盘的图片会保留。
