@@ -3,6 +3,7 @@ import {
   ArrowClockwise,
   ArrowLeft,
   BookOpen,
+  CaretDown,
   CaretLeft,
   CaretRight,
   CheckCircle,
@@ -62,6 +63,11 @@ import {
 } from "./ui";
 
 const RETRYABLE = ["failed", "cancelled", "interrupted", "completed_with_errors"];
+const IMAGE_FORMAT_LABELS: Record<ImageFormat, string> = {
+  original: "原图",
+  jpg: "JPG",
+  png: "PNG",
+};
 
 export function DownloadPage({
   engine,
@@ -89,6 +95,7 @@ export function DownloadPage({
   onCancelTask,
   onRetryTask,
   onOpenFolder,
+  onOpenTask,
   onGoQueue,
   onGoSettings,
 }: {
@@ -117,6 +124,7 @@ export function DownloadPage({
   onCancelTask: (taskId: string) => void;
   onRetryTask: (taskId: string) => void;
   onOpenFolder: (path: string) => void;
+  onOpenTask: (task: DownloadTask) => void;
   onGoQueue: () => void;
   onGoSettings: () => void;
 }) {
@@ -131,6 +139,9 @@ export function DownloadPage({
   const [submitting, setSubmitting] = useState(false);
   const [picking, setPicking] = useState(false);
   const [localStatus, setLocalStatus] = useState<LocalAlbumStatus | null>(null);
+  // On phones the task options follow the app defaults, so keep the section
+  // folded until the user explicitly wants to tweak this single task.
+  const [optionsOpen, setOptionsOpen] = useState(() => !isAndroid);
 
   const inputMode: "album" | "search" =
     input.trim() && !isAlbumReference(input) ? "search" : "album";
@@ -190,6 +201,16 @@ export function DownloadPage({
         : keepOriginals
           ? "导出完成后保留章节图片"
           : "导出成功后删除本次已打包的图片";
+  const optionSummary = useMemo(() => {
+    const parts: string[] = [IMAGE_FORMAT_LABELS[imageFormat]];
+    const exports: string[] = [];
+    if (exportZip) exports.push("ZIP");
+    if (exportPdf) exports.push("PDF");
+    if (exportEpub) exports.push("EPUB");
+    parts.push(exports.length ? exports.join(" / ") : "不附加导出");
+    if (exportCount === 1) parts.push(keepOriginals ? "保留原图" : "导出后删除原图");
+    return parts.join(" · ");
+  }, [exportCount, exportEpub, exportPdf, exportZip, imageFormat, keepOriginals]);
 
   const toggleChapter = (id: string) => {
     const next = new Set(selected);
@@ -490,132 +511,152 @@ export function DownloadPage({
 
           <div className="options-section">
             <div className="options-head">
-              <div>
-                <h3 className="section-title">下载设置</h3>
-                <p className="section-sub">本次任务生效；默认值可在设置中修改</p>
-              </div>
+              <button
+                type="button"
+                className="options-toggle"
+                aria-expanded={optionsOpen}
+                aria-controls="download-options"
+                onClick={() => setOptionsOpen((open) => !open)}
+              >
+                <span className="options-toggle-copy">
+                  <span className="options-title-row">
+                    <span className="section-title">下载设置</span>
+                    {optionsOpen ? null : <span className="options-summary">{optionSummary}</span>}
+                  </span>
+                  <span className="section-sub">
+                    {optionsOpen
+                      ? "本次任务生效；默认值可在设置中修改"
+                      : "已按默认设置应用，点击展开调整本次任务"}
+                  </span>
+                </span>
+                <span className={cx("options-chevron", optionsOpen && "is-open")} aria-hidden="true">
+                  <CaretDown size={16} />
+                </span>
+              </button>
               <button type="button" className="text-btn" onClick={onGoSettings}>
                 更多设置
               </button>
             </div>
-            <div className="options-grid">
-              <Field
-                label="保存目录"
-                htmlFor="download-dir"
-                className="span-2"
-                hint={isAndroid ? "保存在应用专属目录，可修改其下的子目录名" : undefined}
-              >
-                <div className="path-input">
-                  <Folder size={17} aria-hidden="true" />
-                  <input
-                    id="download-dir"
-                    type="text"
-                    value={downloadDir}
-                    onChange={(event) => setDownloadDir(event.target.value)}
-                    spellCheck={false}
-                    autoComplete="off"
-                    placeholder={isAndroid ? "应用专属保存目录" : "选择或输入保存目录"}
-                  />
-                  {isAndroid ? null : (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      icon={<FolderOpen size={16} />}
-                      loading={picking}
-                      onClick={handlePickFolder}
-                    >
-                      选择
-                    </Button>
-                  )}
-                </div>
-              </Field>
-
-              <Field label="图片格式" hint="GIF 动图会保留原始格式">
-                <SegmentedControl<ImageFormat>
-                  value={imageFormat}
-                  onChange={setImageFormat}
-                  ariaLabel="图片格式"
-                  options={[
-                    { value: "original", label: "原图" },
-                    { value: "jpg", label: "JPG" },
-                    { value: "png", label: "PNG" },
-                  ]}
-                />
-              </Field>
-
-              <Field label="附加导出" hint="导出文件保存在保存目录根部；再次导出会自动合并本地已有章节">
-                <div className="check-chips">
-                  <label className={cx("check-chip", exportZip && "is-checked")}>
-                    <input
-                      type="checkbox"
-                      checked={exportZip}
-                      onChange={(event) => setExportZip(event.target.checked)}
-                    />
-                    <FileZip size={18} />
-                    <span>
-                      <strong>ZIP 压缩包</strong>
-                      <small>整本打包 · 合并章节</small>
-                    </span>
-                  </label>
-                  <label className={cx("check-chip", exportPdf && "is-checked")}>
-                    <input
-                      type="checkbox"
-                      checked={exportPdf}
-                      onChange={(event) => setExportPdf(event.target.checked)}
-                    />
-                    <FilePdf size={18} />
-                    <span>
-                      <strong>PDF 文档</strong>
-                      <small>整本合并 · 带目录</small>
-                    </span>
-                  </label>
-                  <label className={cx("check-chip", exportEpub && "is-checked")}>
-                    <input
-                      type="checkbox"
-                      checked={exportEpub}
-                      onChange={(event) => setExportEpub(event.target.checked)}
-                    />
-                    <BookOpen size={18} />
-                    <span>
-                      <strong>EPUB 电子书</strong>
-                      <small>分章目录 · 固定版式</small>
-                    </span>
-                  </label>
-                </div>
-              </Field>
-
-              {exportPdf ? (
+            {optionsOpen ? (
+              <div className="options-grid" id="download-options">
                 <Field
-                  label="PDF 排版"
-                  hint={
-                    pdfLayout === "seamless"
-                      ? "按章节纵向拼接为无缝长页，连续滚动时不再有页间黑缝；长页过高会自动分张。"
-                      : "每张图片一页，统一按像素尺寸换算页面，避免页面大小忽大忽小。"
-                  }
+                  label="保存目录"
+                  htmlFor="download-dir"
                   className="span-2"
+                  hint={isAndroid ? "保存在应用专属目录，可修改其下的子目录名" : undefined}
                 >
-                  <SegmentedControl<PdfLayout>
-                    value={pdfLayout}
-                    onChange={setPdfLayout}
-                    ariaLabel="PDF 排版"
+                  <div className="path-input">
+                    <Folder size={17} aria-hidden="true" />
+                    <input
+                      id="download-dir"
+                      type="text"
+                      value={downloadDir}
+                      onChange={(event) => setDownloadDir(event.target.value)}
+                      spellCheck={false}
+                      autoComplete="off"
+                      placeholder={isAndroid ? "应用专属保存目录" : "选择或输入保存目录"}
+                    />
+                    {isAndroid ? null : (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={<FolderOpen size={16} />}
+                        loading={picking}
+                        onClick={handlePickFolder}
+                      >
+                        选择
+                      </Button>
+                    )}
+                  </div>
+                </Field>
+
+                <Field label="图片格式" hint="GIF 动图会保留原始格式">
+                  <SegmentedControl<ImageFormat>
+                    value={imageFormat}
+                    onChange={setImageFormat}
+                    ariaLabel="图片格式"
                     options={[
-                      { value: "standard", label: "标准分页" },
-                      { value: "seamless", label: "无缝长页" },
+                      { value: "original", label: "原图" },
+                      { value: "jpg", label: "JPG" },
+                      { value: "png", label: "PNG" },
                     ]}
                   />
                 </Field>
-              ) : null}
 
-              <div className="span-2 option-switch-box">
-                <Switch
-                  checked={effectiveKeepOriginals}
-                  onChange={setKeepOriginals}
-                  disabled={exportCount !== 1}
-                  label="导出后保留原图"
-                  description={keepOriginalDescription}
-                />
+                <Field label="附加导出" hint="导出文件保存在保存目录根部；再次导出会自动合并本地已有章节">
+                  <div className="check-chips">
+                    <label className={cx("check-chip", exportZip && "is-checked")}>
+                      <input
+                        type="checkbox"
+                        checked={exportZip}
+                        onChange={(event) => setExportZip(event.target.checked)}
+                      />
+                      <FileZip size={18} />
+                      <span>
+                        <strong>ZIP 压缩包</strong>
+                        <small>整本打包 · 合并章节</small>
+                      </span>
+                    </label>
+                    <label className={cx("check-chip", exportPdf && "is-checked")}>
+                      <input
+                        type="checkbox"
+                        checked={exportPdf}
+                        onChange={(event) => setExportPdf(event.target.checked)}
+                      />
+                      <FilePdf size={18} />
+                      <span>
+                        <strong>PDF 文档</strong>
+                        <small>整本合并 · 带目录</small>
+                      </span>
+                    </label>
+                    <label className={cx("check-chip", exportEpub && "is-checked")}>
+                      <input
+                        type="checkbox"
+                        checked={exportEpub}
+                        onChange={(event) => setExportEpub(event.target.checked)}
+                      />
+                      <BookOpen size={18} />
+                      <span>
+                        <strong>EPUB 电子书</strong>
+                        <small>分章目录 · 固定版式</small>
+                      </span>
+                    </label>
+                  </div>
+                </Field>
+
+                {exportPdf ? (
+                  <Field
+                    label="PDF 排版"
+                    hint={
+                      pdfLayout === "seamless"
+                        ? "按章节纵向拼接为无缝长页，连续滚动时不再有页间黑缝；长页过高会自动分张。"
+                        : "每张图片一页，统一按像素尺寸换算页面，避免页面大小忽大忽小。"
+                    }
+                    className="span-2"
+                  >
+                    <SegmentedControl<PdfLayout>
+                      value={pdfLayout}
+                      onChange={setPdfLayout}
+                      ariaLabel="PDF 排版"
+                      options={[
+                        { value: "standard", label: "标准分页" },
+                        { value: "seamless", label: "无缝长页" },
+                      ]}
+                    />
+                  </Field>
+                ) : null}
+
+                <div className="span-2 option-switch-box">
+                  <Switch
+                    checked={effectiveKeepOriginals}
+                    onChange={setKeepOriginals}
+                    disabled={exportCount !== 1}
+                    label="导出后保留原图"
+                    description={keepOriginalDescription}
+                  />
+                </div>
               </div>
-            </div>
+            ) : null}
             {localError ? (
               <p className="form-error" role="alert">
                 <WarningCircle size={16} />
@@ -689,6 +730,7 @@ export function DownloadPage({
             <RecentTaskStrip
               task={recentTask}
               onOpenFolder={onOpenFolder}
+              onOpenTask={onOpenTask}
               onRetry={onRetryTask}
               onGoQueue={onGoQueue}
             />
@@ -765,11 +807,13 @@ function ActiveTaskStrip({
 function RecentTaskStrip({
   task,
   onOpenFolder,
+  onOpenTask,
   onRetry,
   onGoQueue,
 }: {
   task: DownloadTask;
   onOpenFolder: (path: string) => void;
+  onOpenTask: (task: DownloadTask) => void;
   onRetry: (taskId: string) => void;
   onGoQueue: () => void;
 }) {
@@ -814,14 +858,25 @@ function RecentTaskStrip({
       </div>
       <div className="recent-actions">
         {task.outputDir ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            icon={<FolderOpen size={16} />}
-            onClick={() => onOpenFolder(task.outputDir as string)}
-          >
-            {isAndroid ? "打开文件" : "打开文件夹"}
-          </Button>
+          isAndroid ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<BookOpen size={16} />}
+              onClick={() => onOpenTask(task)}
+            >
+              打开阅读
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<FolderOpen size={16} />}
+              onClick={() => onOpenFolder(task.outputDir as string)}
+            >
+              打开文件夹
+            </Button>
+          )
         ) : null}
         {canRetry ? (
           <Button

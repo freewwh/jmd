@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowClockwise,
   BookOpen,
@@ -56,6 +56,8 @@ export function LibraryPage({
   onTasksReplaced,
   onToast,
   onGoDesk,
+  openAlbumId,
+  onOpenAlbumHandled,
 }: {
   engine: EngineStatus;
   tasks: DownloadTask[];
@@ -66,6 +68,8 @@ export function LibraryPage({
   onTasksReplaced: (tasks: DownloadTask[]) => void;
   onToast: (kind: ToastKind, title: string, message?: string) => void;
   onGoDesk: () => void;
+  openAlbumId?: string | null;
+  onOpenAlbumHandled?: () => void;
 }) {
   const [albums, setAlbums] = useState<LibraryAlbum[]>([]);
   const [loading, setLoading] = useState(true);
@@ -258,6 +262,31 @@ export function LibraryPage({
   };
 
   const canRead = (album: LibraryAlbum) => album.chapters.length > 0 || album.exportFiles.length > 0;
+
+  // "打开阅读" from a download task: wait for the library scan, then open the
+  // matching album directly in the reader.
+  const openRequestRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!openAlbumId) {
+      openRequestRef.current = null;
+      return;
+    }
+    if (loading) return;
+    if (openRequestRef.current === openAlbumId) return;
+    openRequestRef.current = openAlbumId;
+    onOpenAlbumHandled?.();
+    const album = albums.find((item) => item.albumId === openAlbumId);
+    if (!album) {
+      onToast("info", "没有可阅读的内容", "该作品的文件可能已被删除，或任务尚未下载完成。");
+      return;
+    }
+    if (!canRead(album)) {
+      onToast("info", "没有可阅读的内容", "该作品的原图与导出文件都不存在。");
+      return;
+    }
+    void handleRead(album);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [albums, loading, openAlbumId]);
 
   return (
     <div className="page-stack">

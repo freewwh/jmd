@@ -125,6 +125,11 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
     moved: boolean;
   } | null>(null);
   const scrollTapRef = useRef<{ x: number; y: number; time: number; id: number } | null>(null);
+  const scrollPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const scrollPinchRef = useRef<{ distance: number; zoom: number } | null>(null);
+  const scrollPinchActiveRef = useRef(false);
+  const scrollResetPendingRef = useRef(false);
+  const previousChapterRef = useRef(chapterIndex);
   const pendingScrollRef = useRef<number | null>(
     settings.mode === "scroll" && initial.pageIndex > 0 ? initial.pageIndex : null,
   );
@@ -161,14 +166,15 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
     zoomTimerRef.current = window.setTimeout(() => setZoomNotice(null), 900);
   }, []);
 
-  // Track the paged stage size so CSS `zoom` can scale a fixed-size spread
-  // (percentage-sized flex children do not grow under modern CSS zoom).
+  // Track the active stage size so CSS `zoom` can scale a fixed-size box
+  // (percentage-sized flex children do not grow under modern CSS zoom). In
+  // scroll mode the same measurement gives the page strip its base width.
   useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage) return;
+    const target = settings.mode === "scroll" ? scrollRef.current : stageRef.current;
+    if (!target) return;
     const measure = () => {
-      const w = stage.clientWidth;
-      const h = stage.clientHeight;
+      const w = target.clientWidth;
+      const h = target.clientHeight;
       setStageSize((previous) => (previous.w === w && previous.h === h ? previous : { w, h }));
     };
     measure();
@@ -177,7 +183,7 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
       return () => window.removeEventListener("resize", measure);
     }
     const observer = new ResizeObserver(measure);
-    observer.observe(stage);
+    observer.observe(target);
     return () => observer.disconnect();
   }, [settings.mode]);
 
@@ -211,6 +217,7 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
       else if (typeof options?.page === "number") targetPage = Math.min(Math.max(0, options.page), lastIndex);
       const needsScroll = settings.mode === "scroll" && targetPage > 0;
       pendingScrollRef.current = needsScroll ? targetPage : null;
+      scrollResetPendingRef.current = settings.mode === "scroll" && !needsScroll;
       setChapterIndex(clamped);
       setPageIndex(targetPage);
       setRestoring(needsScroll);
@@ -352,6 +359,34 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
     }
   }, [settings.mode, safePage]);
 
+  // Reset the scroll strip to the top after a chapter change commits. Doing
+  // this only in goChapter (before the new pages render) can be undone by the
+  // browser and leaves the footer slider stuck at the previous chapter's end.
+  useEffect(() => {
+    const changed = previousChapterRef.current !== chapterIndex;
+    previousChapterRef.current = chapterIndex;
+    if (!changed || settings.mode !== "scroll") {
+      if (settings.mode !== "scroll") scrollResetPendingRef.current = false;
+      return;
+    }
+    if (pendingScrollRef.current !== null) {
+      scrollResetPendingRef.current = false;
+      return;
+    }
+    const container = scrollRef.current;
+    if (!container) {
+      scrollResetPendingRef.current = false;
+      return;
+    }
+    container.scrollTop = 0;
+    setPageIndex(0);
+    const raf = window.requestAnimationFrame(() => {
+      container.scrollTop = 0;
+      scrollResetPendingRef.current = false;
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [chapterIndex, settings.mode]);
+
   /* --------------------------- auto next chapter (scroll) --------------------------- */
 
   useEffect(() => {
@@ -477,6 +512,7 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
     if (rafRef.current) return;
     rafRef.current = window.requestAnimationFrame(() => {
       rafRef.current = 0;
+      if (scrollResetPendingRef.current) return;
       const container = scrollRef.current;
       if (!container) return;
       const nodes = container.querySelectorAll<HTMLElement>("[data-page-index]");
@@ -493,17 +529,17 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
   /* --------------------------- paged input: wheel / click / drag --------------------------- */
 
   useEffect(() => {
-    if (settings.mode === "scroll") return;
-    const stage = stageRef.current;
-    if (!stage) return;
+    const target = settings.mode === "scroll" ? scrollRef.current : stageRef.current;
+    if (!target) return;
     const handleWheel = (event: WheelEvent) => {
       if (event.ctrlKey) {
         event.preventDefault();
         applyZoom(zoomRef.current + (event.deltaY < 0 ? 0.1 : -0.1));
         return;
       }
+      if (settings.mode === "scroll") return;
       // While zoomed in or using width / original fit the page can scroll on its own.
-      if ((zoomRef.current > 1.01 || settings.pageFit !== "contain") && stage.scrollHeight > stage.clientHeight + 1) {
+      if ((zoomRef.current > 1.01 || settings.pageFit !== "contain") && target.scrollHeight > target.clientHeight + 1) {
         return;
       }
       const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY);
@@ -520,8 +556,8 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
         stepPage(delta > 0 ? 1 : -1);
       }
     };
-    stage.addEventListener("wheel", handleWheel, { passive: false });
-    return () => stage.removeEventListener("wheel", handleWheel);
+    target.addEventListener("wheel", handleWheel, { passive: false });
+    return () => target.removeEventListener("wheel", handleWheel);
   }, [applyZoom, settings.direction, settings.mode, settings.pageFit, stepPage]);
 
   const handleStageClick = (event: ReactMouseEvent<HTMLDivElement>) => {
@@ -661,6 +697,12 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
 
   const handleScrollPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if ((event.target as HTMLElement).closest("button")) return;
+    scrollPointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (scrollPointersRef.current.size >= 2) {
+      // Two fingers down: the touch pinch handler owns the gesture.
+      scrollTapRef.current = null;
+      return;
+    }
     scrollTapRef.current = {
       x: event.clientX,
       y: event.clientY,
@@ -670,13 +712,66 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
   };
 
   const handleScrollPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const wasPinching = scrollPinchActiveRef.current;
+    scrollPointersRef.current.delete(event.pointerId);
     const tap = scrollTapRef.current;
     scrollTapRef.current = null;
-    if (!tap || tap.id !== event.pointerId) return;
+    if (wasPinching || !tap || tap.id !== event.pointerId) return;
     if (Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 10) return;
     if (performance.now() - tap.time > 400) return;
     toggleChrome();
   };
+
+  const handleScrollPointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    scrollPointersRef.current.delete(event.pointerId);
+    scrollTapRef.current = null;
+  };
+
+  // Scroll mode keeps native panning enabled (touch-action: pan-x pan-y), so
+  // the browser may cancel pointer events once a drag turns into a scroll.
+  // Non-passive touch listeners let us claim two-finger gestures for pinch
+  // zoom and stop the WebView from zooming the whole page instead.
+  useEffect(() => {
+    if (settings.mode !== "scroll") return;
+    const container = scrollRef.current;
+    if (!container) return;
+    const distanceOf = (touches: TouchList) =>
+      Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+    const handleTouchStart = (event: TouchEvent) => {
+      if (event.touches.length < 2) return;
+      const distance = distanceOf(event.touches);
+      if (distance <= 0) return;
+      scrollPinchRef.current = { distance, zoom: zoomRef.current };
+      scrollPinchActiveRef.current = true;
+      scrollTapRef.current = null;
+      if (event.cancelable) event.preventDefault();
+    };
+    const handleTouchMove = (event: TouchEvent) => {
+      const pinch = scrollPinchRef.current;
+      if (!pinch || event.touches.length < 2) return;
+      if (event.cancelable) event.preventDefault();
+      const distance = distanceOf(event.touches);
+      if (distance > 0) applyZoom(pinch.zoom * (distance / pinch.distance));
+    };
+    const handleTouchEnd = (event: TouchEvent) => {
+      if (event.touches.length < 2) scrollPinchRef.current = null;
+      if (event.touches.length === 0) {
+        window.setTimeout(() => {
+          scrollPinchActiveRef.current = false;
+        }, 80);
+      }
+    };
+    container.addEventListener("touchstart", handleTouchStart, { passive: false });
+    container.addEventListener("touchmove", handleTouchMove, { passive: false });
+    container.addEventListener("touchend", handleTouchEnd);
+    container.addEventListener("touchcancel", handleTouchEnd);
+    return () => {
+      container.removeEventListener("touchstart", handleTouchStart);
+      container.removeEventListener("touchmove", handleTouchMove);
+      container.removeEventListener("touchend", handleTouchEnd);
+      container.removeEventListener("touchcancel", handleTouchEnd);
+    };
+  }, [applyZoom, settings.mode]);
 
   const handleDims = useCallback((index: number, width: number, height: number) => {
     if (!width || !height) return;
@@ -745,22 +840,20 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
         if (chapterIndex < chapterCount - 1) goChapter(chapterIndex + 1);
         return;
       }
-      if (settings.mode !== "scroll") {
-        if (key === "+" || key === "=") {
-          event.preventDefault();
-          applyZoom(zoomRef.current + 0.1);
-          return;
-        }
-        if (key === "-" || key === "_") {
-          event.preventDefault();
-          applyZoom(zoomRef.current - 0.1);
-          return;
-        }
-        if (key === "0") {
-          event.preventDefault();
-          applyZoom(1);
-          return;
-        }
+      if (key === "+" || key === "=") {
+        event.preventDefault();
+        applyZoom(zoomRef.current + 0.1);
+        return;
+      }
+      if (key === "-" || key === "_") {
+        event.preventDefault();
+        applyZoom(zoomRef.current - 0.1);
+        return;
+      }
+      if (key === "0") {
+        event.preventDefault();
+        applyZoom(1);
+        return;
       }
       if (key === "ArrowLeft" || key === "ArrowRight") {
         event.preventDefault();
@@ -850,6 +943,15 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
     } else if (settings.pageFit === "width") {
       spreadStyle.width = `${stageSize.w}px`;
     }
+  }
+
+  // Scroll mode: give the page column an explicit pixel width so CSS zoom
+  // scales both axes and the horizontal scrollbar can follow the zoom level.
+  const scrollPagesStyle: CSSProperties = { zoom };
+  if (settings.mode === "scroll" && stageSize.w > 0) {
+    const maxWidth =
+      settings.scrollWidth === "comfort" ? 820 : settings.scrollWidth === "wide" ? 1180 : Number.POSITIVE_INFINITY;
+    scrollPagesStyle.width = `${Math.min(stageSize.w, maxWidth)}px`;
   }
 
   return (
@@ -958,9 +1060,7 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
           onScroll={handleScroll}
           onPointerDown={handleScrollPointerDown}
           onPointerUp={handleScrollPointerUp}
-          onPointerCancel={() => {
-            scrollTapRef.current = null;
-          }}
+          onPointerCancel={handleScrollPointerCancel}
         >
           {pages.length === 0 ? (
             <div className="reader-empty">这一话没有可显示的图片。</div>
@@ -972,15 +1072,17 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
                 `reader-gap-${settings.pageGap}`,
               )}
             >
-              {pages.map((page, index) => (
-                <ReaderPage
-                  key={`${chapterIndex}-${index}`}
-                  path={page}
-                  index={index}
-                  eager={restoring || Math.abs(index - safePage) <= 2}
-                  onDims={handleDims}
-                />
-              ))}
+              <div className="reader-pages" style={scrollPagesStyle}>
+                {pages.map((page, index) => (
+                  <ReaderPage
+                    key={`${chapterIndex}-${index}`}
+                    path={page}
+                    index={index}
+                    eager={restoring || Math.abs(index - safePage) <= 2}
+                    onDims={handleDims}
+                  />
+                ))}
+              </div>
               <div ref={endRef} className="reader-end">
                 {chapterIndex < chapterCount - 1 ? (
                   <>
@@ -1084,7 +1186,7 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
         <div className="reader-dim" style={{ opacity: dimOpacity }} aria-hidden="true" />
       ) : null}
 
-      {zoomNotice !== null && settings.mode !== "scroll" ? (
+      {zoomNotice !== null ? (
         <div className="reader-zoom-toast" role="status">
           {Math.round(zoomNotice * 100)}%
         </div>
@@ -1129,6 +1231,10 @@ export function Reader({ state, onClose }: { state: ReaderState; onClose: () => 
           <CaretRight size={18} />
         </button>
       </footer>
+
+      {drawer ? (
+        <div className="reader-scrim" aria-hidden="true" onClick={() => setDrawer(null)} />
+      ) : null}
 
       {drawer === "chapters" ? (
         <ChapterDrawer
@@ -1397,24 +1503,26 @@ function SettingsPanel({
           )}
         </section>
 
-        {paged ? (
-          <section className="reader-setting">
-            <h3>
-              画面缩放 <span className="reader-setting-value">{Math.round(zoom * 100)}%</span>
-            </h3>
-            <input
-              type="range"
-              className="reader-range"
-              min={50}
-              max={300}
-              step={5}
-              value={Math.round(zoom * 100)}
-              onChange={(event) => onZoom(Number(event.target.value) / 100)}
-              aria-label="画面缩放"
-            />
-            <p className="reader-setting-hint">Ctrl + 滚轮缩放，按 0 恢复 100%</p>
-          </section>
-        ) : (
+        <section className="reader-setting">
+          <h3>
+            画面缩放 <span className="reader-setting-value">{Math.round(zoom * 100)}%</span>
+          </h3>
+          <input
+            type="range"
+            className="reader-range"
+            min={50}
+            max={300}
+            step={5}
+            value={Math.round(zoom * 100)}
+            onChange={(event) => onZoom(Number(event.target.value) / 100)}
+            aria-label="画面缩放"
+          />
+          <p className="reader-setting-hint">
+            {isAndroid ? "双指捏合缩放画面，放大后可拖动查看" : "Ctrl + 滚轮缩放，按 0 恢复 100%"}
+          </p>
+        </section>
+
+        {!paged ? (
           <section className="reader-setting">
             <h3>页面间距</h3>
             <SegmentedControl
@@ -1430,7 +1538,7 @@ function SettingsPanel({
               ]}
             />
           </section>
-        )}
+        ) : null}
 
         {settings.mode === "double" ? (
           <section className="reader-setting reader-setting-plain">

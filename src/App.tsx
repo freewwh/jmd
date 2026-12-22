@@ -47,6 +47,7 @@ function mergeTask(tasks: DownloadTask[], task: DownloadTask): DownloadTask[] {
 
 export default function App() {
   const [page, setPage] = useState<PageKey>("desk");
+  const [pendingReadAlbumId, setPendingReadAlbumId] = useState<string | null>(null);
   const [booting, setBooting] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
   const [engine, setEngine] = useState<EngineStatus>({ ready: false, health: null, error: null });
@@ -346,6 +347,13 @@ export default function App() {
     }
   };
 
+  const handleOpenTask = (task: DownloadTask) => {
+    // Android has no folder browser, and handing the first image to the
+    // gallery is confusing; open the downloaded album in the built-in reader.
+    setPendingReadAlbumId(task.albumId);
+    setPage("library");
+  };
+
   const handleRestartEngine = async () => {
     setRestarting(true);
     try {
@@ -495,6 +503,7 @@ export default function App() {
                 onCancelTask={handleCancelTask}
                 onRetryTask={handleRetryTask}
                 onOpenFolder={handleOpenFolder}
+                onOpenTask={handleOpenTask}
                 onGoQueue={() => setPage("queue")}
                 onGoSettings={() => setPage("settings")}
               />
@@ -510,6 +519,8 @@ export default function App() {
               onTasksReplaced={setTasks}
               onToast={pushToast}
               onGoDesk={() => setPage("desk")}
+              openAlbumId={pendingReadAlbumId}
+              onOpenAlbumHandled={() => setPendingReadAlbumId(null)}
             />
           ) : page === "queue" ? (
             <QueuePage
@@ -521,6 +532,7 @@ export default function App() {
               onRetry={handleRetryTask}
               onRemove={handleRemoveTask}
               onOpenFolder={handleOpenFolder}
+              onOpenTask={handleOpenTask}
               onNavigate={setPage}
             />
           ) : page === "settings" ? (

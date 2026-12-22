@@ -1147,12 +1147,22 @@ button:disabled {
 }
 
 .search-cover {
+  position: relative;
   flex: 0 0 auto;
   width: 76px;
   aspect-ratio: 3 / 4;
   overflow: hidden;
   border-radius: var(--radius-sm);
   background: var(--color-surface-muted);
+}
+
+.search-cover > .cover-img,
+.search-cover > .cover-fallback {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .search-skeleton-cover {
@@ -1473,11 +1483,24 @@ button:disabled {
 }
 
 .cover-frame {
+  position: relative;
   aspect-ratio: 3 / 4;
   overflow: hidden;
   border-radius: var(--radius-md);
   background: var(--color-surface-muted);
   box-shadow: var(--shadow-cover);
+}
+
+/* Absolutely position covers inside fixed-ratio frames: a percentage height
+   on the image would otherwise fall back to its natural ratio and stretch the
+   frame for tall cover art. */
+.cover-frame > .cover-img,
+.cover-frame > .cover-fallback {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .cover-img {
@@ -1716,9 +1739,79 @@ button:disabled {
 
 .options-head {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
+}
+
+.options-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.options-toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.options-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.options-summary {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-primary);
+}
+
+.options-toggle-copy .section-sub {
+  display: block;
+  margin-top: 0;
+}
+
+.options-chevron {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  color: var(--color-fg-muted);
+  transition:
+    transform var(--duration-base) var(--ease-out),
+    border-color var(--duration-base);
+}
+
+.options-toggle:hover .options-chevron {
+  border-color: var(--color-border-strong);
+}
+
+.options-chevron.is-open {
+  transform: rotate(180deg);
 }
 
 .options-grid {
@@ -2529,7 +2622,13 @@ button:disabled {
   cursor: default;
 }
 
-.library-cover .cover-img {
+.library-cover .cover-img,
+.library-cover .cover-fallback {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
   transition: transform var(--duration-slow) var(--ease-out);
 }
 
@@ -2624,13 +2723,35 @@ button:disabled {
 }
 
 .continue-cover {
+  position: relative;
   flex: 0 0 auto;
+  width: 62px;
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+  box-shadow: var(--shadow-card);
 }
 
-.continue-cover .cover-sm,
-.continue-cover .cover-img.cover-sm,
-.continue-cover .cover-fallback.cover-sm {
-  width: 62px;
+.continue-cover > .cover-img,
+.continue-cover > .cover-fallback {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.continue-cover > .cover-fallback {
+  padding: 8px;
+}
+
+.continue-cover > .cover-fallback .cover-fallback-mark {
+  font-size: 15px;
+}
+
+.continue-cover > .cover-fallback .cover-fallback-title {
+  display: none;
 }
 
 .continue-copy {
@@ -2954,13 +3075,13 @@ button:disabled {
   position: absolute;
   inset: 0;
   z-index: 1;
+  overflow-x: auto;
   overflow-y: auto;
-  overflow-x: hidden;
   overscroll-behavior: contain;
   background: var(--reader-canvas);
   scrollbar-width: thin;
   scrollbar-color: var(--reader-border) transparent;
-  touch-action: pan-y;
+  touch-action: pan-x pan-y;
   -webkit-overflow-scrolling: touch;
 }
 
@@ -2985,15 +3106,24 @@ button:disabled {
   max-width: none;
 }
 
-.reader-gap-none {
+.reader-pages {
+  width: 100%;
+  align-self: flex-start;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.reader-gap-none .reader-pages {
   gap: 0;
 }
 
-.reader-gap-tight {
+.reader-gap-tight .reader-pages {
   gap: 8px;
 }
 
-.reader-gap-loose {
+.reader-gap-loose .reader-pages {
   gap: 20px;
 }
 
@@ -3359,6 +3489,14 @@ button:disabled {
 }
 
 /* --- chapter / page drawers --- */
+.reader-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 18;
+  background: rgb(0 0 0 / 0.42);
+  animation: fadeIn 160ms var(--ease-out);
+}
+
 .reader-drawer {
   position: absolute;
   top: 0;
@@ -3529,6 +3667,8 @@ button:disabled {
 }
 
 .reader-page-thumb img {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
@@ -4439,8 +4579,29 @@ button:disabled {
   }
 
   .continue-card {
-    gap: 12px;
+    display: grid;
+    grid-template-columns: 56px minmax(0, 1fr);
+    align-items: center;
+    gap: 10px 12px;
     padding: 14px;
+  }
+
+  .continue-cover {
+    width: 56px;
+  }
+
+  .continue-title {
+    font-size: 19px;
+  }
+
+  .continue-meta {
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .continue-card > .btn {
+    grid-column: 1 / -1;
+    width: 100%;
   }
 
   .source-card-head,
@@ -4451,6 +4612,21 @@ button:disabled {
     gap: 8px;
   }
 
+  .options-head {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .options-toggle {
+    min-height: 44px;
+  }
+
+  .options-chevron {
+    width: 32px;
+    height: 32px;
+  }
+
   .source-tip {
     white-space: normal;
   }
@@ -4459,24 +4635,85 @@ button:disabled {
     font-size: 20px;
   }
 
+  /* --- download preview: compact cover beside metadata, full-width chapters --- */
+  .preview-grid {
+    grid-template-columns: 108px minmax(0, 1fr);
+    gap: 12px 14px;
+    align-items: start;
+  }
+
+  .preview-main {
+    display: contents;
+  }
+
+  .preview-skeleton .preview-main {
+    display: flex;
+    min-width: 0;
+  }
+
+  .preview-cover-col {
+    grid-column: 1;
+    grid-row: 1;
+    width: 100%;
+    max-width: none;
+    gap: 8px;
+  }
+
+  .cover-meta {
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+  }
+
+  .preview-head {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+  }
+
+  .chapter-section {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .preview-eyebrow {
+    margin-bottom: 6px;
+    gap: 4px;
+  }
+
   .preview-title {
-    font-size: 25px;
+    font-size: 20px;
+  }
+
+  .preview-author {
+    margin-top: 6px;
+    gap: 5px;
+    font-size: 12px;
   }
 
   .preview-desc {
-    margin-top: 10px;
-    font-size: 13.5px;
+    margin-top: 8px;
+    font-size: 12.5px;
+    line-height: 1.6;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
 
   .preview-stats {
-    flex-wrap: wrap;
-    gap: 18px;
-    margin-top: 14px;
-    padding-top: 12px;
+    gap: 8px 12px;
+    margin-top: 10px;
+    padding-top: 10px;
+  }
+
+  .preview-stats dt {
+    font-size: 10.5px;
   }
 
   .preview-stats dd {
-    font-size: 21px;
+    font-size: 18px;
   }
 
   .active-strip-head {
@@ -4556,7 +4793,31 @@ button:disabled {
   }
 
   .chapter-grid {
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .chapter-item {
+    gap: 6px;
+    padding: 8px 8px;
+  }
+
+  .chapter-item input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+  }
+
+  .chapter-index {
+    font-size: 10.5px;
+  }
+
+  .chapter-title {
+    font-size: 12.5px;
+  }
+
+  .chapter-local {
+    padding: 0 5px;
+    font-size: 9.5px;
   }
 
   .check-chip {
@@ -4809,11 +5070,7 @@ button:disabled {
   }
 
   .preview-title {
-    font-size: 23px;
-  }
-
-  .preview-cover-col {
-    max-width: 160px;
+    font-size: 20px;
   }
 
   .library-grid {
@@ -4839,7 +5096,7 @@ button:disabled {
   }
 
   .chapter-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     max-height: 260px;
   }
 

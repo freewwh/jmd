@@ -37,6 +37,7 @@ export function QueuePage({
   onRetry,
   onRemove,
   onOpenFolder,
+  onOpenTask,
   onNavigate,
 }: {
   tasks: DownloadTask[];
@@ -47,6 +48,7 @@ export function QueuePage({
   onRetry: (taskId: string) => void;
   onRemove: (taskId: string) => void;
   onOpenFolder: (path: string) => void;
+  onOpenTask: (task: DownloadTask) => void;
   onNavigate: (page: PageKey) => void;
 }) {
   const ordered = orderTasks(tasks);
@@ -121,6 +123,7 @@ export function QueuePage({
               onRetry={onRetry}
               onRemove={onRemove}
               onOpenFolder={onOpenFolder}
+              onOpenTask={onOpenTask}
             />
           ))}
         </div>
@@ -135,12 +138,14 @@ function TaskCard({
   onRetry,
   onRemove,
   onOpenFolder,
+  onOpenTask,
 }: {
   task: DownloadTask;
   onCancel: (taskId: string) => void;
   onRetry: (taskId: string) => void;
   onRemove: (taskId: string) => void;
   onOpenFolder: (path: string) => void;
+  onOpenTask: (task: DownloadTask) => void;
 }) {
   const progress = task.progress;
   const active = isActiveStatus(task.status);
@@ -269,14 +274,25 @@ function TaskCard({
       <div className="task-actions">
         <div className="task-actions-left">
           {task.outputDir ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<FolderOpen size={16} />}
-              onClick={() => onOpenFolder(task.outputDir as string)}
-            >
-              {isAndroid ? "打开文件" : "打开文件夹"}
-            </Button>
+            isAndroid ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<BookOpen size={16} />}
+                onClick={() => onOpenTask(task)}
+              >
+                打开阅读
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<FolderOpen size={16} />}
+                onClick={() => onOpenFolder(task.outputDir as string)}
+              >
+                打开文件夹
+              </Button>
+            )
           ) : null}
           {canRetry ? (
             <Button
