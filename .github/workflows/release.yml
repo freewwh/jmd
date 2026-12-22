@@ -101,7 +101,8 @@ jobs:
           cp "$SETUP" release-assets/
           cp "$SETUP.sig" release-assets/
           cp release/*-portable.zip release-assets/
-          node scripts/release-manifests.mjs --out release-assets --windows-installer "$SETUP"
+          node scripts/release-manifests.mjs --out release-assets --windows-installer "$SETUP" \
+            --windows-asset-name "$(basename "$SETUP" | tr ' ' '.')"
           ls -lh release-assets
 
       - name: Upload workflow artifacts

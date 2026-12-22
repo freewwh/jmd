@@ -21,6 +21,7 @@
 //   --notes <text>               release notes (default: CHANGELOG.md section for this version)
 //   --notes-file <path>          read release notes from a file
 //   --windows-installer <path>   NSIS installer; expects <path>.sig next to it
+//   --windows-asset-name <name>  asset filename used in the release (default: installer basename with spaces replaced by dots)
 //   --android-apk <path>         signed arm64 release APK
 //   --android-asset-name <name>  asset filename used in the release (default: APK basename)
 
@@ -138,7 +139,14 @@ if (typeof options["windows-installer"] === "string") {
   }
   const signature = readFileSync(signaturePath, "utf8").trim();
   if (!signature) fail(`updater signature is empty: ${signaturePath}`);
-  const assetName = path.basename(installerPath);
+  // GitHub Releases replaces spaces in asset names with dots when assets are
+  // uploaded (e.g. "JMComic Desk_0.2.0_x64-setup.exe" becomes
+  // "JMComic.Desk_0.2.0_x64-setup.exe"), so the manifest URL must use the
+  // normalized name or the updater will hit a 404.
+  const assetName =
+    typeof options["windows-asset-name"] === "string"
+      ? options["windows-asset-name"]
+      : path.basename(installerPath).replace(/ /g, ".");
   const manifest = {
     version,
     notes,
