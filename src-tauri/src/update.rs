@@ -386,6 +386,7 @@ async fn install_desktop(state: &Arc<AppState>) -> Result<(), ApiError> {
 
     let version = update.version.clone();
     let app = state.app.clone();
+    CANCEL_DOWNLOAD.store(false, Ordering::SeqCst);
     emit_progress(
         &app,
         &UpdateProgress {
@@ -405,50 +406,74 @@ async fn install_desktop(state: &Arc<AppState>) -> Result<(), ApiError> {
     let finish_app = app.clone();
     let finish_version = version.clone();
 
-    let bytes = update
-        .download(
-            move |chunk_len, content_length| {
-                downloaded += chunk_len as u64;
-                let now = Instant::now();
-                let percent = content_length
-                    .filter(|total| *total > 0)
-                    .map(|total| (downloaded as f64 / total as f64 * 100.0).min(100.0));
-                let percent_int = percent.map(|value| value as i32).unwrap_or(-1);
-                if now.duration_since(last_emit) >= Duration::from_millis(120)
-                    || percent_int != last_percent
-                {
-                    last_emit = now;
-                    last_percent = percent_int;
-                    emit_progress(
-                        &progress_app,
-                        &UpdateProgress {
-                            stage: "downloading".to_string(),
-                            version: progress_version.clone(),
-                            downloaded,
-                            total: content_length,
-                            percent,
-                        },
-                    );
-                }
-            },
-            move || {
+    let download = update.download(
+        move |chunk_len, content_length| {
+            downloaded += chunk_len as u64;
+            let now = Instant::now();
+            let percent = content_length
+                .filter(|total| *total > 0)
+                .map(|total| (downloaded as f64 / total as f64 * 100.0).min(100.0));
+            let percent_int = percent.map(|value| value as i32).unwrap_or(-1);
+            if now.duration_since(last_emit) >= Duration::from_millis(120)
+                || percent_int != last_percent
+            {
+                last_emit = now;
+                last_percent = percent_int;
                 emit_progress(
-                    &finish_app,
+                    &progress_app,
                     &UpdateProgress {
-                        stage: "verifying".to_string(),
-                        version: finish_version,
-                        downloaded: 0,
-                        total: None,
-                        percent: Some(100.0),
+                        stage: "downloading".to_string(),
+                        version: progress_version.clone(),
+                        downloaded,
+                        total: content_length,
+                        percent,
                     },
                 );
-            },
-        )
-        .await
-        .map_err(|err| {
-            ApiError::new("UPDATE_DOWNLOAD_FAILED", "更新包下载或校验失败，请重试。")
-                .with_detail(err.to_string())
-        })?;
+            }
+        },
+        move || {
+            emit_progress(
+                &finish_app,
+                &UpdateProgress {
+                    stage: "verifying".to_string(),
+                    version: finish_version,
+                    downloaded: 0,
+                    total: None,
+                    percent: Some(100.0),
+                },
+            );
+        },
+    );
+    tokio::pin!(download);
+    // Dropping the download future aborts the request, which is how the
+    // desktop updater plugin supports cancelling a download in progress.
+    let mut ticker = tokio::time::interval(Duration::from_millis(200));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let result = loop {
+        tokio::select! {
+            biased;
+            res = &mut download => break res,
+            _ = ticker.tick() => {
+                if CANCEL_DOWNLOAD.load(Ordering::SeqCst) {
+                    emit_progress(
+                        &app,
+                        &UpdateProgress {
+                            stage: "cancelled".to_string(),
+                            version: version.clone(),
+                            downloaded: 0,
+                            total: None,
+                            percent: None,
+                        },
+                    );
+                    return Err(ApiError::new("UPDATE_CANCELLED", "已取消下载更新。"));
+                }
+            }
+        }
+    };
+    let bytes = result.map_err(|err| {
+        ApiError::new("UPDATE_DOWNLOAD_FAILED", "更新包下载或校验失败，请重试。")
+            .with_detail(err.to_string())
+    })?;
 
     // Re-check right before installing in case a task started during download.
     ensure_no_active_task(state)?;
@@ -699,60 +724,82 @@ async fn install_android(state: &Arc<AppState>) -> Result<(), ApiError> {
         let mut downloaded: u64 = 0;
         let mut last_emit = Instant::now() - Duration::from_millis(200);
         let mut stream = response.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            if CANCEL_DOWNLOAD.load(Ordering::SeqCst) {
-                drop(file);
-                let _ = tokio::fs::remove_file(&part_path).await;
-                emit_progress(
-                    &app,
-                    &UpdateProgress {
-                        stage: "cancelled".to_string(),
-                        version,
-                        downloaded,
-                        total,
-                        percent: None,
-                    },
-                );
-                return Err(ApiError::new("UPDATE_CANCELLED", "已取消下载更新。"));
-            }
-            let chunk = match chunk {
-                Ok(chunk) => chunk,
-                Err(err) => {
-                    drop(file);
-                    let _ = tokio::fs::remove_file(&part_path).await;
-                    return Err(ApiError::new(
-                        "UPDATE_DOWNLOAD_FAILED",
-                        "更新包下载中断，请检查网络后重试。",
-                    )
-                    .with_detail(err.to_string()));
+        // Poll for cancellation on a short timer so "取消下载" reacts even when
+        // the connection stalls and no chunk arrives; also fail instead of
+        // hanging forever if the server stops sending data.
+        let mut ticker = tokio::time::interval(Duration::from_millis(200));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let idle_timeout = Duration::from_secs(30);
+        loop {
+            tokio::select! {
+                biased;
+                _ = ticker.tick() => {
+                    if CANCEL_DOWNLOAD.load(Ordering::SeqCst) {
+                        drop(file);
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        emit_progress(
+                            &app,
+                            &UpdateProgress {
+                                stage: "cancelled".to_string(),
+                                version: version.clone(),
+                                downloaded,
+                                total,
+                                percent: None,
+                            },
+                        );
+                        return Err(ApiError::new("UPDATE_CANCELLED", "已取消下载更新。"));
+                    }
                 }
-            };
-            if let Err(err) = file.write_all(&chunk).await {
-                drop(file);
-                let _ = tokio::fs::remove_file(&part_path).await;
-                return Err(
-                    ApiError::new("UPDATE_DOWNLOAD_FAILED", "写入更新包失败，请检查存储空间。")
-                        .with_detail(err.to_string()),
-                );
-            }
-            hasher.update(&chunk);
-            downloaded += chunk.len() as u64;
-            let now = Instant::now();
-            if now.duration_since(last_emit) >= Duration::from_millis(120) {
-                last_emit = now;
-                let percent = total
-                    .filter(|value| *value > 0)
-                    .map(|value| (downloaded as f64 / value as f64 * 100.0).min(100.0));
-                emit_progress(
-                    &app,
-                    &UpdateProgress {
-                        stage: "downloading".to_string(),
-                        version: version.clone(),
-                        downloaded,
-                        total,
-                        percent,
-                    },
-                );
+                next = tokio::time::timeout(idle_timeout, stream.next()) => {
+                    let chunk = match next {
+                        Err(_) => {
+                            drop(file);
+                            let _ = tokio::fs::remove_file(&part_path).await;
+                            return Err(ApiError::new(
+                                "UPDATE_DOWNLOAD_FAILED",
+                                "更新包下载超时，请检查网络后重试。",
+                            ));
+                        }
+                        Ok(None) => break,
+                        Ok(Some(Err(err))) => {
+                            drop(file);
+                            let _ = tokio::fs::remove_file(&part_path).await;
+                            return Err(ApiError::new(
+                                "UPDATE_DOWNLOAD_FAILED",
+                                "更新包下载中断，请检查网络后重试。",
+                            )
+                            .with_detail(err.to_string()));
+                        }
+                        Ok(Some(Ok(chunk))) => chunk,
+                    };
+                    if let Err(err) = file.write_all(&chunk).await {
+                        drop(file);
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        return Err(
+                            ApiError::new("UPDATE_DOWNLOAD_FAILED", "写入更新包失败，请检查存储空间。")
+                                .with_detail(err.to_string()),
+                        );
+                    }
+                    hasher.update(&chunk);
+                    downloaded += chunk.len() as u64;
+                    let now = Instant::now();
+                    if now.duration_since(last_emit) >= Duration::from_millis(120) {
+                        last_emit = now;
+                        let percent = total
+                            .filter(|value| *value > 0)
+                            .map(|value| (downloaded as f64 / value as f64 * 100.0).min(100.0));
+                        emit_progress(
+                            &app,
+                            &UpdateProgress {
+                                stage: "downloading".to_string(),
+                                version: version.clone(),
+                                downloaded,
+                                total,
+                                percent,
+                            },
+                        );
+                    }
+                }
             }
         }
         if let Err(err) = file.flush().await {

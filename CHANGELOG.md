@@ -2,6 +2,13 @@
 
 本文件记录 JMComic Desk 各版本的主要变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.1] - 2026-12-22
+
+### 修复
+
+- **取消更新下载**：下载过程中定时检查取消请求，网络缓慢或连接停滞时点击「取消下载」也能立即中止并清理临时文件（安卓端）；桌面端「取消下载」现在会真正中止下载请求，不再继续下载并安装。
+- **下载超时保护**：安卓端连续 30 秒未收到更新包数据时提示「更新包下载超时，请检查网络后重试」并清理未完成的临时文件，避免进度条长时间卡住。
+
 ## [0.2.0] - 2026-12-22
 
 本版本新增 Android 应用（arm64）与应用内更新，并带来阅读器缩放、移动端界面与发布流程的改进。
@@ -82,6 +89,7 @@
 
 首个公开版本：作品解析、章节选择、顺序下载队列、原图 / JPG / PNG 格式、PDF / ZIP 导出、代理与主题设置、运行日志、CI/CD 工作流与 Windows 安装包 / 便携版发布流程。
 
+[0.2.1]: https://github.com/freewwh/jmd/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/freewwh/jmd/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/freewwh/jmd/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/freewwh/jmd/releases/tag/v0.1.0
