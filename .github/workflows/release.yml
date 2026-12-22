@@ -191,6 +191,7 @@ jobs:
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           export ANDROID_NDK_HOME="$NDK_HOME"
+          chmod +x src-tauri/gen/android/gradlew
           env -u PYTHONPATH CI=true npx tauri android build --apk --target aarch64
 
       - name: Collect release assets and updater manifest
